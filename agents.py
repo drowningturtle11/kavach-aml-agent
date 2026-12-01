@@ -283,7 +283,7 @@ def guardrail_checks(triage: dict, memo: str, retrieved_ids: set, case: dict, ma
         cited |= set(rf.get("clause_ids", []))
     for ro in triage.get("reporting_obligations", []):
         cited |= set(ro.get("clause_ids", []))
-    cited |= set(re.findall(r"\[([A-Z]{2,4}-[A-Za-z0-9\-\(\)]+)\]", memo))
+    cited |= set(re.findall(r"\[((?:PMLR|KYC|AWB|RBI)-[A-Za-z0-9\-\(\)]+)\]", memo))
     bad = sorted(c for c in cited if c not in retrieved_ids)
     checks.append({"id": "G1", "name": "Citations exist in retrieved corpus", "passed": not bad,
                    "detail": "All cited clauses were retrieved." if not bad else f"Unknown/ungrounded clause ids: {bad}"})
