@@ -4,6 +4,7 @@ Run:  streamlit run app.py
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +19,11 @@ from audit import AuditLog, CaseStore
 from data_gen import generate, DEMO_WATCHLIST
 from detection import run_detection, RULES
 from llm import GeminiClient, LLMError, MODELS
-from retrieval import RegIndex
+from retrieval import RegIndex, EmbeddingCache
+from ingest import UserLibrary, file_to_docs
+import retrieval
+import mapper
+import custom_rules as crules
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
@@ -46,24 +51,69 @@ st.markdown(f"""
 
 
 # ------------------------------------------------------------------ data & state
+RT = DATA / "runtime"
+RT.mkdir(parents=True, exist_ok=True)
+UP_TX, UP_CU = RT / "uploaded_tx.pkl", RT / "uploaded_customers.pkl"
+UP_META = RT / "uploaded_meta.json"
+SETTINGS = RT / "rule_settings.json"
+rule_store = crules.RuleStore(RT / "custom_rules.json")
+ss = st.session_state
+
+
 @st.cache_data(show_spinner=False)
-def load_data():
-    c, t = generate()
-    alerts = run_detection(c, t, DEMO_WATCHLIST)
-    return c, t, alerts
+def load_demo():
+    return generate()
+
+
+def load_dataset(name):
+    if name == "uploaded" and UP_TX.exists():
+        return pd.read_pickle(UP_CU), pd.read_pickle(UP_TX)
+    return load_demo()
+
+
+@st.cache_data(show_spinner=False)
+def detect_cached(ds, data_sig, rules_json, disabled_json):
+    c, t = load_dataset(ds)
+    return run_detection(c, t, DEMO_WATCHLIST, json.loads(rules_json), set(json.loads(disabled_json)))
+
+
+def read_settings():
+    try:
+        return json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except Exception:
+        return {"disabled": []}
 
 
 @st.cache_resource(show_spinner=False)
-def load_index():
-    return RegIndex(ROOT / "regulations.json")
+def build_index(sig: str, docs_json: str):
+    return RegIndex(json.loads(docs_json))
 
 
-customers, txns, alerts = load_data()
-ix = load_index()
-audit = AuditLog(DATA / "runtime" / "audit_log.jsonl")
-store = CaseStore(DATA / "runtime" / "cases")
+DS = ss.get("dataset", "demo") if UP_TX.exists() else "demo"
+customers, txns = load_dataset(DS)
+custom = rule_store.load()
+settings = read_settings()
+retrieval.RULE_QUERIES.update({r["id"]: (r.get("regulation_hint") or r["name"]) for r in custom})
+data_sig = str(UP_TX.stat().st_mtime) if DS == "uploaded" else "demo"
+alerts = detect_cached(DS, data_sig, json.dumps(custom, sort_keys=True), json.dumps(sorted(settings["disabled"])))
+_valid = {a.alert_id: a.cust_id for a in alerts}
+
+
+class _Store(CaseStore):
+    """Only returns stored results that still belong to the same alert (rules or data may have changed)."""
+    def load(self, alert_id):
+        r = super().load(alert_id)
+        return r if r and r.get("cust_id") == _valid.get(alert_id) else None
+
+    def all(self):
+        return {k: v for k, v in super().all().items() if v.get("cust_id") == _valid.get(k)}
+
+
+user_lib = UserLibrary(RT / "user_library.json")
+BASE_DOCS = json.loads((ROOT / "regulations.json").read_text(encoding="utf-8"))
+audit = AuditLog(RT / "audit_log.jsonl")
+store = _Store(RT / f"cases_{DS}")
 alert_by_id = {a.alert_id: a for a in alerts}
-ss = st.session_state
 ss.setdefault("assump", dict(alerts_per_month=4000, manual_min=45, assisted_min=15, analyst_cost_month=75000,
                              work_hours_month=160, llm_cost_per_alert=2.0, build_cost=5000000, run_cost_year=2500000))
 
@@ -78,7 +128,8 @@ def kpi(col, label, value, sub=""):
 
 
 def peers_for(cust):
-    seg_ids = customers[(customers.segment == cust.segment) & (customers.scenario == "background")].cust_id
+    seg_ids = customers[(customers.segment == cust.segment) & (customers.cust_id != cust.cust_id)
+                        & (customers.scenario.isin(["background", "uploaded"]))].cust_id
     return txns[txns.cust_id.isin(seg_ids) & (txns.direction == "CR")].groupby("cust_id").amount.sum()
 
 
@@ -110,8 +161,9 @@ def run_case(alert, on_step=None):
 # ------------------------------------------------------------------ sidebar
 with st.sidebar:
     st.markdown(f"<h2 style='margin-bottom:0'>KAVACH</h2><div class='note'>Agentic AML alert triage<br>"
-                f"Awadh Small Finance Bank (simulated)</div>", unsafe_allow_html=True)
-    page = st.radio("Navigate", ["Alert queue", "Investigate a case", "Governance & audit", "Regulatory library",
+                f"{'Awadh Small Finance Bank (simulated)' if DS == 'demo' else 'Your uploaded data'}</div>", unsafe_allow_html=True)
+    page = st.radio("Navigate", ["Alert queue", "Investigate a case", "Data & rules", "Governance & audit",
+                                 "Regulatory library",
                                  "Architecture", "ROI model", "About the data"], label_visibility="collapsed")
     st.divider()
     st.markdown("**AI model connection**")
@@ -139,6 +191,33 @@ with st.sidebar:
         st.caption("Mode: **Agentic** (rules + AI agents)")
     else:
         st.caption("Mode: **Rules-only** (legacy TMS). Add a key to switch on the AI agents.")
+    ss["use_emb"] = st.toggle("Embedding search (hybrid RAG)", value=ss.get("use_emb", True),
+                              help="Meaning-based search with Gemini embeddings, fused with keyword search. Needs the API key.")
+
+
+def current_index():
+    docs = BASE_DOCS + user_lib.load()
+    dj = json.dumps(docs, ensure_ascii=False, sort_keys=True)
+    sig = hashlib.sha1(dj.encode()).hexdigest()
+    idx = build_index(sig, dj)
+    want = bool(ss.get("api_key")) and ss.get("use_emb", True)
+    idx.active = want
+    if want and idx.vectors is None and ss.get("_emb_fail") != (sig, ss["api_key"]):
+        try:
+            with st.spinner("Embedding the regulation library (one-time, a few seconds)..."):
+                idx.enable_embeddings(GeminiClient(ss["api_key"], min_interval=0),
+                                      EmbeddingCache(DATA / "runtime" / "emb_cache.json"))
+            ss.pop("_emb_err", None)
+        except Exception as e:
+            ss["_emb_fail"] = (sig, ss["api_key"])
+            ss["_emb_err"] = str(e)[:300]
+    return idx
+
+
+ix = current_index()
+with st.sidebar:
+    st.caption("RAG search: **Hybrid** (keyword + embeddings)" if ix.mode == "hybrid"
+               else "RAG search: **Keyword only** (BM25)")
 
 
 # ------------------------------------------------------------------ helpers for display
@@ -260,9 +339,12 @@ if page == "Alert queue":
 # ------------------------------------------------------------------ PAGE: investigate
 elif page == "Investigate a case":
     st.markdown("## Investigate a case")
+    if not alerts:
+        st.info("No alerts on the current data and rules. Upload data or add rules on the Data & rules page.")
+        st.stop()
     labels = [f"{a.alert_id} | {a.customer_name} | {', '.join(h.rule_id for h in a.hits)}" for a in alerts]
     idx = st.selectbox("Alert", range(len(alerts)), format_func=lambda i: labels[i],
-                       index=ss.get("sel_idx", 0))
+                       index=min(ss.get("sel_idx", 0), max(len(alerts) - 1, 0)))
     ss["sel_idx"] = idx
     alert = alerts[idx]
     cust = customers[customers.cust_id == alert.cust_id].iloc[0]
@@ -429,7 +511,8 @@ elif page == "Investigate a case":
                     cited |= set(ro.get("clause_ids", []))
             for r in res["regs"]:
                 mark = pill("cited", NAVY) if r["id"] in cited else ""
-                with st.expander(f"{r['id']} · {r['title']}  (retrieved for {r.get('retrieved_for')}, BM25 {r.get('score')})"):
+                sem = f", semantic {r['semantic']}" if r.get("semantic") is not None else ""
+                with st.expander(f"{r['id']} · {r['title']}  (retrieved for {r.get('retrieved_for')}, BM25 {r.get('score')}{sem})"):
                     st.markdown(f"{mark} <span class='note'>{r['source']}</span>", unsafe_allow_html=True)
                     st.write(r["text"])
                     if r.get("matched_terms"):
@@ -488,6 +571,230 @@ elif page == "Investigate a case":
         st.dataframe(show[show.flag == "●"] if only and flagged else show, hide_index=True, width="stretch",
                      column_config={"amount": st.column_config.NumberColumn(format="%.0f"),
                                     "balance_after": st.column_config.NumberColumn(format="%.0f")})
+
+
+# ------------------------------------------------------------------ PAGE: data & rules
+elif page == "Data & rules":
+    st.markdown("## Data & rules")
+    tab_data, tab_rules = st.tabs(["Transaction data", "Monitoring rules"])
+
+    # ======================= DATA
+    with tab_data:
+        meta = json.loads(UP_META.read_text(encoding="utf-8")) if UP_META.exists() else None
+        opts = ["Simulated bank (demo data)"] + (["My uploaded data"] if meta else [])
+        choice = st.radio("Data the agents work on", opts, index=1 if (DS == "uploaded" and meta) else 0, horizontal=True)
+        new_ds = "uploaded" if choice.startswith("My") else "demo"
+        if new_ds != DS:
+            ss["dataset"] = new_ds
+            audit.log("Operator", "dataset_switched", "-", {"dataset": new_ds})
+            st.rerun()
+        k1, k2, k3, k4 = st.columns(4)
+        kpi(k1, "Accounts", f"{customers.cust_id.nunique():,}")
+        kpi(k2, "Transactions", f"{len(txns):,}")
+        kpi(k3, "Period", f"{txns.ts.min():%d %b %y} - {txns.ts.max():%d %b %y}")
+        kpi(k4, "Alerts raised", len(alerts), "with current rules")
+        if DS == "uploaded" and meta:
+            with st.expander("How your file was interpreted"):
+                for n in meta.get("notes", []):
+                    st.markdown(f"- {n}")
+                st.json(meta.get("mapping", {}))
+
+        st.divider()
+        st.markdown("#### Upload your own data")
+        st.markdown("<div class='note'>Any bank export works: CSV or Excel, any column names, title rows on top, "
+                    "separate debit/credit columns or one amount with Dr/Cr, Indian date formats, Rs/₹ and commas. "
+                    "The app guesses which column is which; the AI can double-check (it sees only column names and "
+                    "data types, never customer values); you confirm before loading. The customer/KYC file is optional.</div>",
+                    unsafe_allow_html=True)
+        u1, u2 = st.columns(2)
+        f_tx = u1.file_uploader("Transactions file (required)", type=["csv", "xlsx", "txt"], key="up_tx")
+        f_cu = u2.file_uploader("Customer / KYC file (optional)", type=["csv", "xlsx", "txt"], key="up_cu")
+
+        def _prep(f, kind):
+            key = f"raw_{kind}"
+            sig = (f.name, f.size) if f else None
+            if f is None:
+                ss.pop(key, None); ss.pop(f"map_{kind}", None); ss.pop(f"sig_{kind}", None)
+                return None
+            if ss.get(f"sig_{kind}") != sig:
+                try:
+                    raw = mapper.read_table(f.name, f.getvalue())
+                except Exception as e:
+                    st.error(f"Could not read {f.name}: {e}")
+                    return None
+                ss[key], ss[f"sig_{kind}"] = raw, sig
+                ss[f"map_{kind}"] = mapper.guess_mapping(raw, kind)
+                ss.pop(f"ainote_{kind}", None)
+            return ss[key]
+
+        raw_tx = _prep(f_tx, "tx")
+        raw_cu = _prep(f_cu, "cust")
+        for kind, raw, fields in (("tx", raw_tx, mapper.TX_FIELDS), ("cust", raw_cu, mapper.CUST_FIELDS)):
+            if raw is None:
+                continue
+            title = "Transactions" if kind == "tx" else "Customer / KYC"
+            st.markdown(f"##### {title}: {len(raw):,} rows, {len(raw.columns)} columns")
+            st.dataframe(raw.head(8), hide_index=True, width="stretch")
+            a1, a2 = st.columns([1.3, 3])
+            if a1.button("Ask AI to check the mapping", key=f"ai_{kind}", disabled=not ss.get("api_key")):
+                try:
+                    with st.spinner("AI is reading the column structure..."):
+                        aim, note = mapper.ai_mapping(raw, GeminiClient(ss["api_key"], ss.get("model", MODELS[0]),
+                                                                         min_interval=0), kind)
+                    cur = ss[f"map_{kind}"]
+                    changed = [f for f in fields if aim.get(f) and aim.get(f) != cur.get(f)]
+                    for f in fields:
+                        if aim.get(f) or not cur.get(f):
+                            cur[f] = aim.get(f) or cur.get(f)
+                    ss[f"ainote_{kind}"] = (note or "Mapping checked.") + (
+                        f" Changed: {', '.join(changed)}." if changed else " No changes to the automatic guess.")
+                    audit.log("Mapping Agent", "ai_mapping", "-", {"file": kind, "changed": changed})
+                except Exception as e:
+                    ss[f"ainote_{kind}"] = f"AI check failed: {str(e)[:200]}"
+                st.rerun()
+            if not ss.get("api_key"):
+                a2.caption("Add the Gemini key in the sidebar to let the AI check the mapping.")
+            if ss.get(f"ainote_{kind}"):
+                a2.info(ss[f"ainote_{kind}"])
+            st.markdown("<div class='note'>Confirm which column holds what (choose — if the file doesn't have it):</div>",
+                        unsafe_allow_html=True)
+            cols = ["—"] + list(raw.columns)
+            grid = st.columns(3)
+            for i, (f, label) in enumerate(fields.items()):
+                cur = ss[f"map_{kind}"].get(f)
+                sel = grid[i % 3].selectbox(label, cols, index=cols.index(cur) if cur in cols else 0, key=f"sel_{kind}_{f}")
+                ss[f"map_{kind}"][f] = None if sel == "—" else sel
+
+        if raw_tx is not None:
+            if st.button("Interpret and load this data", type="primary"):
+                try:
+                    tx_n, notes = mapper.normalise_transactions(raw_tx, ss["map_tx"])
+                    cu_n, notes2 = mapper.build_customers(tx_n, raw_cu, ss.get("map_cust"))
+                    tx_n.drop(columns=["src_ref"]).to_pickle(UP_TX)
+                    cu_n.to_pickle(UP_CU)
+                    UP_META.write_text(json.dumps({"file": f_tx.name, "kyc_file": f_cu.name if f_cu else None,
+                                                   "mapping": {"transactions": ss["map_tx"], "customers": ss.get("map_cust")},
+                                                   "notes": notes + notes2, "loaded": datetime.now().isoformat(timespec="seconds")},
+                                                  ensure_ascii=False, indent=1), encoding="utf-8")
+                    ss["dataset"] = "uploaded"
+                    audit.log("Operator", "data_uploaded", "-", {"file": f_tx.name, "rows": len(tx_n),
+                                                                  "accounts": int(tx_n.cust_id.nunique())})
+                    st.success(f"Loaded {len(tx_n):,} transactions for {tx_n.cust_id.nunique():,} accounts.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not interpret the file: {e}")
+        if meta:
+            if st.button("Delete uploaded data"):
+                for pth in (UP_TX, UP_CU, UP_META):
+                    pth.unlink(missing_ok=True)
+                ss["dataset"] = "demo"
+                audit.log("Operator", "data_deleted", "-", {})
+                st.rerun()
+            st.caption("Streamlit Cloud may clear uploaded data when the app restarts; just upload the file again.")
+
+    # ======================= RULES
+    with tab_rules:
+        st.markdown("#### Built-in rules")
+        disabled = set(settings["disabled"])
+        on = st.multiselect("Switched on", list(RULES), default=[r for r in RULES if r not in disabled],
+                            format_func=lambda r: f"{r} · {RULES[r]}")
+        new_disabled = sorted((set(RULES) - set(on)) | {r for r in disabled if r.startswith("C")})
+        if new_disabled != sorted(disabled):
+            SETTINGS.write_text(json.dumps({"disabled": new_disabled}), encoding="utf-8")
+            audit.log("Operator", "rules_changed", "-", {"disabled": new_disabled})
+            st.rerun()
+
+        st.markdown("#### Your rules")
+        if not custom:
+            st.caption("None yet. Add one below.")
+        for r in custom:
+            c1, c2, c3 = st.columns([5, 1, 1])
+            hits = sum(1 for a in alerts for h in a.hits if h.rule_id == r["id"])
+            c1.markdown(f"<div class='card'><b>{r['id']} · {r['name']}</b> "
+                        f"{pill('hard stop', RED) if r['hard_stop'] else ''} "
+                        f"<span class='note'>severity {r['severity']} · flags {hits} account(s) now</span><br>"
+                        f"<span class='note'>{crules.describe(r)}</span></div>", unsafe_allow_html=True)
+            active = c2.toggle("On", value=r["id"] not in disabled, key=f"on_{r['id']}")
+            if active == (r["id"] in disabled):
+                d = set(disabled) ^ {r["id"]}
+                SETTINGS.write_text(json.dumps({"disabled": sorted(d)}), encoding="utf-8")
+                st.rerun()
+            if c3.button("Delete", key=f"del_{r['id']}"):
+                rule_store.remove(r["id"])
+                audit.log("Operator", "rule_deleted", "-", {"rule": r["id"]})
+                st.rerun()
+
+        st.markdown("#### Add a rule in plain English")
+        eg = "Alert if an account receives UPI money from 15 or more different people within 7 days"
+        txt = st.text_area("Describe the pattern", placeholder=eg, height=80)
+        b1, b2 = st.columns([1.2, 3])
+        if b1.button("Convert with AI", disabled=not (txt and ss.get("api_key"))):
+            try:
+                with st.spinner("Turning your sentence into a rule..."):
+                    ss["draft_rule"] = crules.from_english(txt, GeminiClient(ss["api_key"], ss.get("model", MODELS[0]),
+                                                                              min_interval=0))
+                    ss["draft_rule"]["source_text"] = txt
+            except Exception as e:
+                st.error(f"Conversion failed: {str(e)[:200]}")
+        if not ss.get("api_key"):
+            b2.caption("Needs the Gemini key in the sidebar. Without it, use the form below.")
+
+        with st.expander("Or build a rule with a form"):
+            f1, f2, f3 = st.columns(3)
+            nm = f1.text_input("Rule name", "High-value cash withdrawals")
+            dr = f2.selectbox("Money", ["ANY", "CR", "DR"], format_func={"ANY": "In or out", "CR": "Coming in (credits)",
+                                                                       "DR": "Going out (debits)"}.get)
+            chs = f3.multiselect("Channels (empty = all)", crules.CHANNELS, default=["CASH"])
+            g1, g2, g3 = st.columns(3)
+            mn = g1.number_input("Min amount per transaction (Rs, 0 = none)", 0, 10**10, 200000, 10000)
+            mx = g2.number_input("Max amount per transaction (Rs, 0 = none)", 0, 10**10, 0, 10000)
+            cpt = g3.selectbox("Counterparty type", ["ANY", "individual", "company", "foreign_entity"])
+            h1, h2, h3, h4 = st.columns(4)
+            meas = h1.selectbox("Measure", list(crules.MEASURES), format_func=crules.MEASURES.get, index=1)
+            win = h2.number_input("Window (days)", 1, 365, 30)
+            thr = h3.number_input("Alert when measure ≥", 0.0, 1e12, 1000000.0)
+            sev = h4.slider("Severity", 1, 5, 3)
+            kw = st.text_input("Narration contains (optional)", "")
+            hs = st.checkbox("Hard stop (never auto-close)")
+            if st.button("Preview this rule"):
+                ss["draft_rule"] = crules.validate({"name": nm, "filter": {"direction": dr, "channels": chs,
+                    "min_amount": mn or None, "max_amount": mx or None, "counterparty_type": cpt, "narration_contains": kw},
+                    "measure": meas, "window_days": win, "threshold": thr, "severity": sev, "hard_stop": hs,
+                    "regulation_hint": nm})
+
+        dr_ = ss.get("draft_rule")
+        if dr_:
+            st.markdown("#### Preview")
+            if dr_.get("cannot_express"):
+                st.warning(f"Part of your request can't be expressed as a rule: {dr_['cannot_express']}")
+            st.markdown(f"<div class='card'><b>{dr_['name']}</b><br>{crules.describe(dr_)}<br>"
+                        f"<span class='note'>severity {dr_['severity']}{' · hard stop' if dr_['hard_stop'] else ''}</span></div>",
+                        unsafe_allow_html=True)
+            test = dict(dr_, id="PREVIEW")
+            flagged = []
+            for cid, t in txns.groupby("cust_id"):
+                h = crules.evaluate(test, t)
+                if h:
+                    flagged.append({"Account": cid, "Customer": customers.set_index("cust_id").loc[cid, "name"]
+                                    if cid in set(customers.cust_id) else cid, "Detail": h.detail.split(". Custom")[0]})
+            st.markdown(f"On the current data this rule would flag **{len(flagged)}** of "
+                        f"{txns.cust_id.nunique():,} accounts.")
+            if flagged:
+                st.dataframe(pd.DataFrame(flagged), hide_index=True, width="stretch")
+            with st.expander("Rule as stored (JSON)"):
+                st.json(dr_)
+            s1, s2 = st.columns([1, 4])
+            if s1.button("Save rule", type="primary"):
+                saved = rule_store.add(dr_)
+                audit.log("Operator", "rule_added", "-", {"rule": saved["id"], "name": saved["name"],
+                                                          "logic": crules.describe(saved)})
+                ss.pop("draft_rule", None)
+                st.rerun()
+            if s2.button("Discard"):
+                ss.pop("draft_rule", None)
+                st.rerun()
+        st.caption("Saved rules run on every refresh of the alert queue, alongside the built-in rules. Rules are a safe "
+                   "filter-measure-threshold format: the AI writes the rule, but never runs code on your data.")
 
 
 # ------------------------------------------------------------------ PAGE: governance
@@ -549,17 +856,70 @@ elif page == "Governance & audit":
 
 # ------------------------------------------------------------------ PAGE: regulatory library
 elif page == "Regulatory library":
-    st.markdown("## Regulatory library (RAG corpus)")
-    st.markdown("<div class='note'>Paraphrased clauses from the PML (Maintenance of Records) Rules, 2005, RBI circulars on PMLA "
-                "obligations and the RBI Master Direction - KYC, 2016 (as amended), plus the simulated bank's internal SOP. "
-                "Verify against the official text before any real-world use.</div>", unsafe_allow_html=True)
-    q = st.text_input("Test the retriever - type what an analyst would search", "student account receiving many UPI transfers moved out same day")
-    if q:
-        for r in ix.search(q, k=5):
-            st.markdown(f"<div class='card'><b>{r['id']}</b> · {r['title']} <span class='note'>(BM25 {r['score']}; "
-                        f"matched: {', '.join(r['matched_terms'])})</span><br><span class='note'>{r['text']}</span></div>",
+    st.markdown("## Regulatory library (RAG)")
+    if ix.mode == "hybrid":
+        st.success(f"Search mode: **Hybrid**. Keyword search (BM25) and meaning-based search ({ix.embed_model} embeddings) "
+                   "run together and are merged with Reciprocal Rank Fusion, as in production bank RAG systems.")
+    else:
+        st.info("Search mode: **Keyword only (BM25)**. Add the Gemini API key in the sidebar and keep "
+                "'Embedding search' on to switch to hybrid search.")
+    if ss.get("_emb_err"):
+        st.warning(f"Embedding search could not start, so keyword search is being used. Detail: {ss['_emb_err']}")
+
+    st.markdown("#### Add documents")
+    st.markdown("<div class='note'>Upload circulars, master directions, FIU-IND red-flag indicators or your own AML policy. "
+                "Files are split into ~180-word passages, indexed, and immediately available to the agents, who can "
+                "cite them by id (e.g. UP-RBI-CIRCULAR-03). PDF (text, not scanned), Word, TXT, Markdown, or a JSON file "
+                "in the library format.</div>", unsafe_allow_html=True)
+    up = st.file_uploader("Choose files", type=["pdf", "docx", "txt", "md", "json"], accept_multiple_files=True,
+                          label_visibility="collapsed")
+    if up and st.button("Add to library", type="primary"):
+        existing = set(ix.by_id)
+        for f in up:
+            try:
+                new_docs = file_to_docs(f.name, f.getvalue(), existing)
+                if not new_docs:
+                    st.warning(f"{f.name}: nothing new to add.")
+                    continue
+                user_lib.add(new_docs)
+                existing |= {d["id"] for d in new_docs}
+                audit.log("Operator", "library_upload", "-", {"file": f.name, "passages": len(new_docs)})
+                st.success(f"{f.name}: added {len(new_docs)} passages.")
+            except Exception as e:
+                st.error(f"{f.name}: {e}")
+        st.rerun()
+
+    mine = user_lib.load()
+    if mine:
+        st.markdown("#### Uploaded documents")
+        files = pd.DataFrame(mine).groupby("uploaded_file").agg(passages=("id", "count"),
+                                                                first_id=("id", "first")).reset_index()
+        for _, row in files.iterrows():
+            c1, c2, c3 = st.columns([4, 1.2, 1])
+            c1.markdown(f"**{row.uploaded_file}**  <span class='note'>{row.passages} passages, from {row.first_id}</span>",
                         unsafe_allow_html=True)
+            if c3.button("Remove", key=f"rm_{row.uploaded_file}"):
+                user_lib.remove_file(row.uploaded_file)
+                audit.log("Operator", "library_remove", "-", {"file": row.uploaded_file})
+                st.rerun()
+        st.download_button("Download uploaded library (JSON backup)", json.dumps(mine, ensure_ascii=False, indent=1),
+                           file_name="kavach_uploaded_library.json")
+        st.caption("Streamlit Cloud can reset stored files when the app restarts. Keep this JSON backup and re-upload it "
+                   "(as a .json file) if your uploads disappear.")
+
+    st.markdown("#### Test the search")
+    q = st.text_input("Type what an analyst would search",
+                      "student account receiving many UPI transfers moved out same day")
+    if q:
+        res = ix.search(q, k=5)
+        for r in res:
+            sem = f"semantic {r['semantic']}; " if r.get("semantic") is not None else ""
+            st.markdown(f"<div class='card'><b>{r['id']}</b> · {r['title']} <span class='note'>({sem}BM25 {r['score']}; "
+                        f"matched words: {', '.join(r['matched_terms']) or 'none - found by meaning'})</span><br>"
+                        f"<span class='note'>{r['text'][:600]}</span></div>", unsafe_allow_html=True)
     st.divider()
+    st.markdown(f"#### Full library: {len(ix.docs)} passages "
+                f"({len(BASE_DOCS)} built-in, {len(mine)} uploaded)")
     lib = pd.DataFrame(ix.docs)[["id", "type", "title", "source", "text"]]
     st.dataframe(lib, hide_index=True, width="stretch", height=420)
 
@@ -574,14 +934,14 @@ elif page == "Architecture":
 | 1 | Detection | Rules | Fires TMS scenarios R01-R09 over 92 days of transactions | Deterministic, explainable to the regulator |
 | 2 | Context | Code | Builds the case file: profile, peer comparison, turnover, 24h pass-through share, KYC staleness | Numbers must be computed, never generated |
 | 3 | Privacy Guard | Code | Tokenises name, account, PAN, individual counterparties; drops DOB | Data-protection control before any external call |
-| 4 | Regulatory RAG | Retrieval | Pulls the relevant PMLA / RBI / SOP clauses per rule fired | Grounds the AI in citable text |
+| 4 | Regulatory RAG | Hybrid retrieval | Keyword (BM25) + Gemini embedding search, fused with RRF, over built-in clauses and any uploaded documents | Grounds the AI in citable text |
 | 5 | Triage Analyst | LLM | Weighs red flags against mitigants; score, disposition, reporting obligations | Judgement across messy evidence |
 | 6 | Memo Drafting | LLM | Writes the audit-ready disposition memo, STR grounds when escalating | Drafting at analyst quality |
 | 7 | QA / Critic | LLM + code | Checks every claim against the case file; 7 hard guardrails; one revision loop | Separation of maker and checker |
 | 8 | Policy Engine | Code | Applies the autonomy matrix and routes the case | Decision rights stay with the bank, not the model |
 """)
-    st.markdown("**Stack:** Python · Streamlit UI · Gemini API (REST, JSON mode, model fallback) · BM25 retrieval · "
-                "SHA-256 hash-chained audit log. Production path: swap BM25 for a vector store, Gemini for a "
+    st.markdown("**Stack:** Python · Streamlit UI · Gemini API (REST, JSON mode, model fallback) · hybrid RAG (BM25 + Gemini "
+                "embeddings, RRF) with document upload · SHA-256 hash-chained audit log. Production path: a managed vector store, Gemini for a "
                 "bank-hosted model, and the CSV loader for core-banking / FinnOne / Finacle connectors (MCP / API).")
 
 
@@ -644,6 +1004,12 @@ elif page == "ROI model":
 # ------------------------------------------------------------------ PAGE: about
 elif page == "About the data":
     st.markdown("## About the data")
+    if DS == "uploaded":
+        st.info("You are working on **your uploaded data**. Switch back to the simulated bank on the Data & rules page "
+                "to see the demo dataset and its answer key.")
+        st.dataframe(customers, hide_index=True, width="stretch", height=300)
+        st.dataframe(txns.head(1000), hide_index=True, width="stretch", height=300)
+        st.stop()
     st.markdown("""All customers, accounts, counterparties and the watchlist are **synthetic** (seeded generator,
 `kavach/data_gen.py`) for a simulated bank, *Awadh Small Finance Bank*. Real customer data cannot be used in a student
 project, and the brief allows a simulated business unit. The planted scenarios are realistic Indian AML typologies;

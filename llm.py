@@ -98,6 +98,53 @@ class GeminiClient:
         text, meta = self.generate(system, user, json_mode=True)
         return parse_json(text), meta
 
+    # ------------------------------------------------ embeddings
+    EMBED_MODELS = ["gemini-embedding-2", "gemini-embedding-001"]
+    embed_model_hint = "gemini-embedding-2"
+
+    def embed(self, texts: list[str], kind: str = "doc", titles: list[str] | None = None, dim: int = 768):
+        """Returns (list of unit-length vectors, model used). kind = 'doc' or 'query'."""
+        order = [self.embed_model_hint] + [m for m in self.EMBED_MODELS if m != self.embed_model_hint]
+        last = None
+        for model in order:
+            try:
+                vecs = []
+                for start in range(0, len(texts), 50):
+                    batch = texts[start:start + 50]
+                    reqs = []
+                    for j, t in enumerate(batch):
+                        r = {"model": f"models/{model}", "output_dimensionality": dim}
+                        if model == "gemini-embedding-2":
+                            if kind == "query":
+                                t = f"task: search result | query: {t}"
+                            else:
+                                ttl = (titles[start + j] if titles else None) or "none"
+                                t = f"title: {ttl} | text: {t}"
+                        else:
+                            r["taskType"] = "RETRIEVAL_QUERY" if kind == "query" else "RETRIEVAL_DOCUMENT"
+                        r["content"] = {"parts": [{"text": t}]}
+                        reqs.append(r)
+                    url = API.replace(":generateContent", ":batchEmbedContents").format(model=model)
+                    for attempt in range(4):
+                        resp = requests.post(url, json={"requests": reqs}, timeout=self.timeout,
+                                             headers={"x-goog-api-key": self.api_key})
+                        if resp.status_code in (429, 500, 503):
+                            time.sleep(5 * (attempt + 1)); continue
+                        break
+                    if resp.status_code != 200:
+                        raise LLMError(f"{model} {resp.status_code}: {resp.text[:200]}")
+                    for e in resp.json().get("embeddings", []):
+                        v = e.get("values", [])
+                        n = sum(x * x for x in v) ** 0.5 or 1.0
+                        vecs.append([x / n for x in v])
+                if len(vecs) != len(texts):
+                    raise LLMError(f"{model}: expected {len(texts)} vectors, got {len(vecs)}")
+                self.embed_model_hint = model
+                return vecs, model
+            except (LLMError, requests.RequestException) as e:
+                last = e
+        raise LLMError(f"Embedding failed on all models. Last error: {last}")
+
     def ping(self) -> str:
         text, meta = self.generate("Reply with JSON only.", 'Return {"ok": true}', json_mode=True)
         return meta["model"]

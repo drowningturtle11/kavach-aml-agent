@@ -39,7 +39,7 @@ def build_case_file(alert: Alert, cust: pd.Series, tx: pd.DataFrame, peers: pd.D
     age = (AS_OF - dob).days // 365 if dob and not str(cust["segment"]).startswith("NPO") else None
     risk = cust["risk_category"]
     kyc_age = (AS_OF - pd.Timestamp(cust["last_kyc_update"]).date()).days / 365
-    kyc_due = {"High": 2, "Medium": 8, "Low": 10}[risk]
+    kyc_due = {"High": 2, "Medium": 8, "Low": 10}.get(risk, 8)
     by_ch = tx.groupby(["channel", "direction"]).amount.agg(["count", "sum"]).reset_index()
     monthly = tx.assign(m=tx.ts.dt.strftime("%Y-%m")).groupby(["m", "direction"]).amount.sum().unstack(fill_value=0)
 
@@ -276,14 +276,17 @@ AUTONOMOUS = re.compile(r"(STR\s+(has been|was|is)\s+(filed|submitted))|(account
                         re.I)
 
 
-def guardrail_checks(triage: dict, memo: str, retrieved_ids: set, case: dict, masker: Masker, prompt_text: str):
+def guardrail_checks(triage: dict, memo: str, retrieved_ids: set, case: dict, masker: Masker, prompt_text: str,
+                     all_ids: set = frozenset()):
     checks = []
     cited = set()
     for rf in triage.get("red_flags", []):
         cited |= set(rf.get("clause_ids", []))
     for ro in triage.get("reporting_obligations", []):
         cited |= set(ro.get("clause_ids", []))
-    cited |= set(re.findall(r"\[((?:PMLR|KYC|AWB|RBI)-[A-Za-z0-9\-\(\)]+)\]", memo))
+    cited |= {t for t in re.findall(r"\[([A-Za-z0-9][A-Za-z0-9\-\(\)\.]{2,60})\]", memo)
+              if not re.match(r"^(SUBJECT|PERSON-\d+|ACCT-.*|PAN-MASKED)$", t)
+              and (t in all_ids or re.match(r"^(PMLR|KYC|AWB|RBI|UP)-", t))}
     bad = sorted(c for c in cited if c not in retrieved_ids)
     checks.append({"id": "G1", "name": "Citations exist in retrieved corpus", "passed": not bad,
                    "detail": "All cited clauses were retrieved." if not bad else f"Unknown/ungrounded clause ids: {bad}"})
@@ -461,7 +464,8 @@ class Orchestrator:
             memo, _ = step("Memo Drafting Agent (revision)", "llm", lambda: do_memo(qa))
             qa = step("QA / Critic Agent (re-check)", "llm", lambda: do_qa(memo))
 
-        checks = guardrail_checks(triage, memo, {r["id"] for r in regs}, case, masker, triage_prompt)
+        checks = guardrail_checks(triage, memo, {r["id"] for r in regs}, case, masker, triage_prompt,
+                                  set(self.ix.by_id))
         if not next(c for c in checks if c["id"] == "G7")["passed"]:
             need = {"R02": ("CTR", "PMLR-3(1)(B)"), "R09": ("NTR", "PMLR-3(1)(BA)")}
             for h in case["alert"]["rules"]:

@@ -127,12 +127,15 @@ def _r04(tx, cust):
 def _r05(tx, cust):
     cr = tx[tx.direction == "CR"]
     total = cr.amount.sum()
-    months = 3
-    expected = max(cust["expected_monthly_turnover"], cust["declared_annual_income"] / 12) * months
+    months = max(1.0, (tx.ts.max() - tx.ts.min()).days / 30.4)
+    monthly = max(float(cust["expected_monthly_turnover"] or 0), float(cust["declared_annual_income"] or 0) / 12)
+    if monthly <= 0:          # no declared profile (e.g. uploaded data without KYC file)
+        return None
+    expected = monthly * months
     if total > 10 * LAKH and total > 3 * expected:
         top = cr.sort_values("amount", ascending=False).head(10)
         return RuleHit("R05", RULES["R05"], 3, False, False,
-                       f"Credits of {inr(total)} in 3 months vs expected ~{inr(expected)} "
+                       f"Credits of {inr(total)} in {months:.0f} months vs expected ~{inr(expected)} "
                        f"({total / expected:.1f}x) based on declared income/turnover.", top.txn_id.tolist())
     return None
 
@@ -165,6 +168,8 @@ def _r07(tx):
 
 
 def _r08(cust, watchlist):
+    if not cust["name"] or cust["name"] == cust["cust_id"]:
+        return None
     best, score = None, 0.0
     for w in watchlist:
         s = SequenceMatcher(None, cust["name"].lower().replace(".", ""), w["name"].lower()).ratio()
@@ -192,23 +197,36 @@ def _r09(tx, cust):
                    cr[cr.month.isin(over.index)].sort_values("amount", ascending=False).txn_id.tolist()[:20])
 
 
-def run_detection(customers: pd.DataFrame, txns: pd.DataFrame, watchlist: list) -> list[Alert]:
+def run_detection(customers: pd.DataFrame, txns: pd.DataFrame, watchlist: list, custom_rules: list | None = None,
+                  disabled: set | None = None) -> list[Alert]:
+    from custom_rules import evaluate  # local import avoids a circular import
+    disabled = disabled or set()
     alerts = []
     n = 0
     for _, cust in customers.iterrows():
         tx = txns[txns.cust_id == cust.cust_id]
         if tx.empty:
             continue
-        hits = [h for h in [
-            _r01(tx), _r02(tx), _r03(tx), _r04(tx, cust), _r05(tx, cust), _r06(tx, cust), _r07(tx),
-            _r08(cust, watchlist), _r09(tx, cust)] if h]
+        builtin = {"R01": lambda: _r01(tx), "R02": lambda: _r02(tx), "R03": lambda: _r03(tx),
+                   "R04": lambda: _r04(tx, cust), "R05": lambda: _r05(tx, cust), "R06": lambda: _r06(tx, cust),
+                   "R07": lambda: _r07(tx), "R08": lambda: _r08(cust, watchlist), "R09": lambda: _r09(tx, cust)}
+        hits = []
+        for rid, fn in builtin.items():
+            if rid not in disabled:
+                h = fn()
+                if h:
+                    hits.append(h)
+        for rule in custom_rules or []:
+            if rule["id"] not in disabled:
+                h = evaluate(rule, tx)
+                if h:
+                    hits.append(h)
         if hits:
             n += 1
             prio = min(100, sum(h.severity for h in hits) * 12 + (15 if any(h.hard_stop for h in hits) else 0))
             alerts.append(Alert(f"ALT-26-{n:04d}", cust.cust_id, cust["name"], prio, hits,
                                 f"{txns.ts.min():%d %b %Y} - {txns.ts.max():%d %b %Y}"))
     alerts.sort(key=lambda a: -a.priority)
-    # stable ids after sort
     for i, a in enumerate(alerts, 1):
         a.alert_id = f"ALT-26-{i:04d}"
     return alerts
