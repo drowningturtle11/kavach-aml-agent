@@ -13,12 +13,12 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from kavach.agents import Orchestrator, inr, AS_OF
-from kavach.audit import AuditLog, CaseStore
-from kavach.data_gen import generate, DEMO_WATCHLIST
-from kavach.detection import run_detection, RULES
-from kavach.llm import GeminiClient, LLMError, MODELS
-from kavach.retrieval import RegIndex
+from agents import Orchestrator, inr, AS_OF
+from audit import AuditLog, CaseStore
+from data_gen import generate, DEMO_WATCHLIST
+from detection import run_detection, RULES
+from llm import GeminiClient, LLMError, MODELS
+from retrieval import RegIndex
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
@@ -55,7 +55,7 @@ def load_data():
 
 @st.cache_resource(show_spinner=False)
 def load_index():
-    return RegIndex(DATA / "regulations.json")
+    return RegIndex(ROOT / "regulations.json")
 
 
 customers, txns, alerts = load_data()
@@ -364,7 +364,7 @@ elif page == "Investigate a case":
                                "ts": datetime.now().isoformat(timespec="seconds"),
                                "agent_disposition": tri["disposition"], "agent_score": tri["risk_score"]}
                         if "file STR" in decision:
-                            from kavach.agents import working_days_after
+                            from agents import working_days_after
                             rec["str_due"] = working_days_after(datetime.now().date(), 7).isoformat()
                         res["human"] = rec
                         store.save(res)
@@ -567,7 +567,7 @@ elif page == "Regulatory library":
 # ------------------------------------------------------------------ PAGE: architecture
 elif page == "Architecture":
     st.markdown("## Solution architecture")
-    st.image(str(ROOT / "assets" / "architecture.png"), width="stretch")
+    st.image(str(ROOT / "architecture.png"), width="stretch")
     st.markdown("""
 | # | Agent | Type | What it does | Why it is not the LLM's job |
 |---|---|---|---|---|

@@ -1,0 +1,210 @@
+[
+  {
+    "id": "PMLR-3(1)(A)",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 3(1)(A)",
+    "type": "regulation",
+    "title": "Record of cash transactions above Rs 10 lakh",
+    "text": "Every reporting entity must maintain a record of all cash transactions of value more than ten lakh rupees or its equivalent in foreign currency. Such transactions are reportable to the Director, FIU-IND in the monthly Cash Transaction Report (CTR).",
+    "tags": ["cash", "ctr", "threshold", "large cash", "10 lakh", "reporting"]
+  },
+  {
+    "id": "PMLR-3(1)(B)",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 3(1)(B); RBI clarification on integrally connected cash transactions",
+    "type": "regulation",
+    "title": "Integrally connected cash transactions",
+    "text": "All series of cash transactions integrally connected to each other, each valued below ten lakh rupees, that take place within a month and whose aggregate exceeds ten lakh rupees must be recorded and reported. RBI has clarified, after consultation with FIU-IND, that banks should take into account all individual cash transactions in an account during a calendar month where either the debit or the credit summation, computed separately, exceeds ten lakh rupees. While filing the CTR, individual cash transactions below fifty thousand rupees may not be included.",
+    "tags": ["cash", "ctr", "integrally connected", "monthly aggregate", "split deposits", "structuring", "series of cash deposits"]
+  },
+  {
+    "id": "PMLR-3(1)(C)",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 3(1)(C)",
+    "type": "regulation",
+    "title": "Counterfeit currency and forged securities",
+    "text": "All cash transactions where forged or counterfeit currency notes or bank notes have been used as genuine, or where any forgery of a valuable security or document has taken place facilitating the transaction, must be recorded and reported to FIU-IND as a Counterfeit Currency Report.",
+    "tags": ["counterfeit", "ccr", "forged", "cash"]
+  },
+  {
+    "id": "PMLR-3(1)(D)",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 3(1)(D)",
+    "type": "regulation",
+    "title": "Suspicious transactions",
+    "text": "All suspicious transactions, whether or not made in cash, must be recorded and reported to FIU-IND. Banks should be guided by the definition of 'suspicious transaction' in the Rules: a transaction, including an attempted transaction, that gives rise to reasonable ground of suspicion that it may involve proceeds of an offence, appears to be made in circumstances of unusual or unjustified complexity, appears to have no economic rationale or bona fide purpose, or gives rise to reasonable ground of suspicion that it may involve financing of terrorism.",
+    "tags": ["str", "suspicious", "no economic rationale", "unusual complexity", "proceeds of crime", "reporting"]
+  },
+  {
+    "id": "PMLR-3(1)(BA)",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 3(1)(BA)",
+    "type": "regulation",
+    "title": "Receipts by non-profit organisations above Rs 10 lakh",
+    "text": "All transactions involving receipts by non-profit organisations of value more than ten lakh rupees, or its equivalent in foreign currency, must be recorded and reported to FIU-IND (NPO Transaction Report).",
+    "tags": ["npo", "trust", "society", "donations", "ntr", "non-profit", "10 lakh"]
+  },
+  {
+    "id": "PMLR-8-CTR",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 8; RBI circulars on PMLA obligations",
+    "type": "regulation",
+    "title": "CTR filing timeline",
+    "text": "Information on cash transactions and other transactions referred to in Rule 3 (other than counterfeit currency and suspicious transactions) must be furnished to the Director, FIU-IND every month by the 15th day of the succeeding month.",
+    "tags": ["ctr", "deadline", "15th", "monthly", "timeline", "ntr"]
+  },
+  {
+    "id": "PMLR-8-STR",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 8; FIU-IND guidance",
+    "type": "regulation",
+    "title": "STR filing timeline and Principal Officer duty",
+    "text": "The Suspicious Transaction Report must be furnished to FIU-IND within seven working days of arriving at a conclusion that a transaction, or a series of integrally connected transactions, whether cash or non-cash, is suspicious. The Principal Officer should record the reasons for treating a transaction as suspicious, and there should be no undue delay in arriving at that conclusion once an internal report is received from a branch or any other office.",
+    "tags": ["str", "deadline", "7 working days", "principal officer", "timeline", "reasons recorded"]
+  },
+  {
+    "id": "RBI-STR-ATTEMPTED",
+    "source": "RBI circular on PMLA obligations of banks (clarifications after consultation with FIU-IND)",
+    "type": "regulation",
+    "title": "Attempted transactions",
+    "text": "Banks should report all attempted transactions in STRs, even if not completed by customers, irrespective of the amount of the transaction.",
+    "tags": ["attempted", "str", "aborted transaction", "irrespective of amount"]
+  },
+  {
+    "id": "KYC-MD-12",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 12",
+    "type": "regulation",
+    "title": "Risk categorisation of customers",
+    "text": "Customers shall be categorised as low, medium and high risk based on the regulated entity's assessment and risk perception. Relevant factors include the customer's identity, social and financial status, nature of business activity, information about the client's business and location, geographical risk, type of products and services, delivery channels and types of transactions. The risk category and the reasons for it are confidential and shall not be disclosed to the customer, so as to avoid tipping off.",
+    "tags": ["risk category", "risk categorisation", "high risk", "profile", "confidential", "tipping off"]
+  },
+  {
+    "id": "KYC-MD-35",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 35",
+    "type": "regulation",
+    "title": "Ongoing due diligence",
+    "text": "Regulated entities shall undertake ongoing due diligence of customers to ensure that their transactions are consistent with the entity's knowledge of the customer, the customer's business and risk profile, and the source of funds or wealth.",
+    "tags": ["ongoing due diligence", "profile mismatch", "source of funds", "inconsistent with profile", "declared income"]
+  },
+  {
+    "id": "KYC-MD-36",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 36",
+    "type": "regulation",
+    "title": "Transactions that must be closely monitored",
+    "text": "Without prejudice to the generality of ongoing monitoring, the following types of transactions shall necessarily be monitored: (a) large and complex transactions, including RTGS transactions, and those with unusual patterns, inconsistent with the normal and expected activity of the customer, which have no apparent economic rationale or legitimate purpose; (b) transactions which exceed the thresholds prescribed for specific categories of accounts; (c) high account turnover inconsistent with the size of the balance maintained; (d) deposit of third-party cheques, drafts, etc. in the existing and newly opened accounts followed by cash withdrawals for large amounts.",
+    "tags": ["large transaction", "complex", "rtgs", "unusual pattern", "high turnover", "balance", "third party cheques", "cash withdrawal", "pass-through"]
+  },
+  {
+    "id": "KYC-MD-37",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 37",
+    "type": "regulation",
+    "title": "Risk-based intensity of monitoring",
+    "text": "The extent of monitoring shall be aligned with the risk category of the customer; high-risk accounts shall be subjected to more intensified monitoring. A system of periodic review of the risk categorisation of accounts, with periodicity of at least once in six months, shall be put in place. Cases where a large number of cheque books are sought, multiple small deposits (generally in cash) are made across the country into one account, or a number of cheques with similar amounts and dates are issued, shall be immediately reported to RBI and other appropriate authorities such as FIU-IND.",
+    "tags": ["intensified monitoring", "high risk", "six months review", "multiple small deposits", "cash deposits across branches", "structuring"]
+  },
+  {
+    "id": "KYC-MD-38",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 38",
+    "type": "regulation",
+    "title": "Periodic updation of KYC",
+    "text": "Regulated entities shall adopt a risk-based approach to periodic updation of KYC, carried out at least once every two years for high-risk customers, once every eight years for medium-risk customers and once every ten years for low-risk customers, from the date of account opening or the last KYC updation.",
+    "tags": ["kyc update", "periodic updation", "stale kyc", "re-kyc", "two years"]
+  },
+  {
+    "id": "KYC-MD-41",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 41",
+    "type": "regulation",
+    "title": "Politically Exposed Persons - enhanced due diligence",
+    "text": "Regulated entities shall have risk management systems to determine whether a customer or beneficial owner is a Politically Exposed Person (PEP), take reasonable measures to establish the source of funds and wealth, obtain senior management approval to establish or continue the relationship, and subject the account to enhanced ongoing monitoring. These requirements also apply to family members and close associates of PEPs.",
+    "tags": ["pep", "politically exposed", "enhanced due diligence", "source of wealth", "senior management", "family members", "close associates"]
+  },
+  {
+    "id": "KYC-MD-46",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 46",
+    "type": "regulation",
+    "title": "Record retention",
+    "text": "Records of transactions shall be maintained for at least five years from the date of the transaction, and identification records for at least five years after the business relationship ends, in a form that allows quick retrieval when requested by competent authorities.",
+    "tags": ["record retention", "five years", "audit trail", "records"]
+  },
+  {
+    "id": "KYC-MD-49",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 49",
+    "type": "regulation",
+    "title": "Confidentiality, tipping off and no restriction merely on STR",
+    "text": "The fact of maintenance of records and furnishing of information to FIU-IND shall be kept confidential by the regulated entity, its directors, officers and employees; there shall be no tipping off to the customer. Regulated entities shall not put any restriction on operations in the account merely on the basis of an STR filed. Every day of delay in furnishing a report, or in rectifying a misrepresented transaction, constitutes a separate violation.",
+    "tags": ["tipping off", "confidential", "no restriction", "account freeze", "delay", "violation", "str"]
+  },
+  {
+    "id": "KYC-MD-50",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 50",
+    "type": "regulation",
+    "title": "Robust software for alerts",
+    "text": "Regulated entities shall leverage robust software to throw alerts when transactions are inconsistent with the risk categorisation and updated profile of the customer.",
+    "tags": ["alerts", "transaction monitoring system", "software", "automation", "profile"]
+  },
+  {
+    "id": "KYC-MD-51",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 51",
+    "type": "regulation",
+    "title": "Sanctions list screening under UAPA",
+    "text": "Regulated entities shall ensure that they do not have any account in the name of individuals or entities appearing in the UN Security Council sanctions lists circulated by RBI, and shall verify these lists regularly. Details of accounts resembling any listed individual or entity shall be reported to FIU-IND and the Ministry of Home Affairs, and freezing follows the procedure under Section 51A of the UAPA.",
+    "tags": ["sanctions", "watchlist", "unsc", "uapa", "name match", "screening", "freeze"]
+  },
+  {
+    "id": "KYC-MD-59",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 59",
+    "type": "regulation",
+    "title": "Money mules",
+    "text": "Regulated entities shall monitor and detect accounts being used as money mules (accounts used to launder proceeds of fraud by receiving and passing on funds, often on behalf of third parties) and report suspicious activity to FIU-IND. If a mule account is later identified and no STR was filed, the entity may be deemed non-compliant.",
+    "tags": ["money mule", "pass-through", "upi", "many senders", "rapid outflow", "student", "fraud proceeds"]
+  },
+  {
+    "id": "KYC-MD-64",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Para 64",
+    "type": "regulation",
+    "title": "Wire transfers and structuring below Rs 50,000",
+    "text": "Cross-border wire transfers must carry complete originator and beneficiary information. For domestic transfers by non-account-holders below fifty thousand rupees a unique reference may suffice, but where a customer appears to be structuring transfers below fifty thousand rupees to avoid reporting or identification, the customer's identity must be verified.",
+    "tags": ["wire transfer", "swift", "cross-border", "foreign inward", "structuring", "50000", "below threshold"]
+  },
+  {
+    "id": "KYC-MD-11A",
+    "source": "RBI Master Direction - KYC Direction, 2016 - Paras 10(2) and 11A",
+    "type": "regulation",
+    "title": "CDD that may tip off the customer",
+    "text": "Where customer due diligence cannot be completed, the regulated entity shall consider filing an STR. Where the entity forms a suspicion of money laundering or terrorist financing and reasonably believes that performing the CDD process will tip off the customer, it shall not pursue the CDD process and shall instead file an STR with FIU-IND.",
+    "tags": ["cdd", "tipping off", "customer contact", "enhanced due diligence", "str"]
+  },
+  {
+    "id": "PMLR-9-50K",
+    "source": "PML (Maintenance of Records) Rules, 2005 - Rule 9; RBI KYC MD Para 3(b)(v)",
+    "type": "regulation",
+    "title": "Identity verification at Rs 50,000",
+    "text": "Customer due diligence and identity verification is required for transactions of an amount equal to or exceeding fifty thousand rupees, whether conducted as a single transaction or as several transactions that appear to be connected.",
+    "tags": ["50000", "fifty thousand", "connected transactions", "structuring", "cdd", "below threshold", "cash deposits"]
+  },
+  {
+    "id": "AWB-SOP-01",
+    "source": "Awadh Small Finance Bank (simulated) - AML Alert Handling SOP s.1",
+    "type": "internal_policy",
+    "title": "Alert triage dispositions",
+    "text": "Every alert from the transaction monitoring system must receive one of three dispositions: (1) Close as false positive, where activity is explained by documented customer profile, records on file, or a clear economic rationale; (2) Enhanced monitoring, where activity is unusual but not yet suspicious, with a 90-day watch and KYC refresh; (3) Escalate for STR review by the Principal Officer, where there is reasonable ground for suspicion. Reporting obligations such as CTR or NTR are separate from suspicion and must be flagged independently.",
+    "tags": ["disposition", "false positive", "enhanced monitoring", "escalate", "principal officer", "ctr is not str"]
+  },
+  {
+    "id": "AWB-SOP-02",
+    "source": "Awadh Small Finance Bank (simulated) - AML Alert Handling SOP s.2",
+    "type": "internal_policy",
+    "title": "Autonomy matrix for AI agents",
+    "text": "AI agents may recommend but never file an STR, restrict an account or contact the customer. An agent may auto-close an alert only when its risk score is below 25, its confidence is at least 0.80, no hard-stop rule (PEP, sanctions match, money mule, dormant reactivation) is present, and the QA agent passes the memo. Auto-closed alerts are sampled at 10 percent for human quality review. All other alerts go to a human L2 analyst; escalations go to the Principal Officer.",
+    "tags": ["autonomy", "auto-close", "human in the loop", "hard stop", "governance", "qa sampling"]
+  },
+  {
+    "id": "AWB-SOP-03",
+    "source": "Awadh Small Finance Bank (simulated) - AML Alert Handling SOP s.3",
+    "type": "internal_policy",
+    "title": "Dormant account reactivation",
+    "text": "An account with no customer-induced transaction for over two years is treated as inoperative. Any credit of five lakh rupees or more within 90 days of reactivation, especially foreign inward remittances followed by rapid withdrawals, must be reviewed against source-of-funds evidence before closure.",
+    "tags": ["dormant", "inoperative", "reactivation", "foreign inward", "rapid withdrawal", "source of funds"]
+  },
+  {
+    "id": "AWB-SOP-04",
+    "source": "Awadh Small Finance Bank (simulated) - AML Alert Handling SOP s.4",
+    "type": "internal_policy",
+    "title": "Evidence that can close an alert",
+    "text": "Acceptable mitigating evidence includes documents on file (sale deed, salary slips, GST returns, audited accounts), a consistent multi-month history of the same pattern, declared expected turnover in the KYC profile, and verified counterparties. Customer statements obtained in a way that could tip off the customer must not be sought.",
+    "tags": ["mitigating evidence", "documents on file", "sale deed", "gst", "seasonal", "expected turnover"]
+  }
+]
