@@ -70,10 +70,19 @@ def load_demo():
     return generate()
 
 
+TX_COLS = ["txn_id", "cust_id", "ts", "direction", "channel", "amount", "counterparty", "counterparty_type",
+           "narration", "branch", "balance_after"]
+
+
 def load_dataset(name):
     if name == "uploaded" and UP_TX.exists():
         return pd.read_pickle(UP_CU), pd.read_pickle(UP_TX)
-    return load_demo()
+    if name == "demo":
+        return load_demo()
+    c, _ = load_demo()
+    t = pd.DataFrame({c_: pd.Series(dtype="float64" if c_ in ("amount", "balance_after") else "object") for c_ in TX_COLS})
+    t["ts"] = pd.to_datetime(t["ts"])
+    return c.iloc[0:0].copy(), t
 
 
 @st.cache_data(show_spinner=False)
@@ -94,7 +103,10 @@ def build_index(sig: str, docs_json: str):
     return RegIndex(json.loads(docs_json))
 
 
-DS = ss.get("dataset", "demo") if UP_TX.exists() else "demo"
+# the app starts with NO data: the user uploads a file (or explicitly loads the demo)
+DS = ss.get("dataset", "uploaded" if UP_TX.exists() else "none")
+if DS == "uploaded" and not UP_TX.exists():
+    DS = "none"
 customers, txns = load_dataset(DS)
 custom = rule_store.load()
 settings = read_settings()
@@ -166,7 +178,7 @@ def run_case(alert, on_step=None):
 # ------------------------------------------------------------------ sidebar
 with st.sidebar:
     st.markdown(f"<h2 style='margin-bottom:0'>KAVACH</h2><div class='note'>Agentic AML alert triage<br>"
-                f"{'Awadh Small Finance Bank (simulated)' if DS == 'demo' else 'Your uploaded data'}</div>", unsafe_allow_html=True)
+                f"{ {'demo': 'Demo data (simulated bank)', 'uploaded': 'Your uploaded data'}.get(DS, 'No data loaded')}</div>", unsafe_allow_html=True)
     page = st.radio("Navigate", ["Alert queue", "Investigate a case", "Data & rules", "Autonomy policy",
                                  "Governance & audit",
                                  "Regulatory library",
@@ -265,6 +277,19 @@ def queue_frame():
 
 
 # ------------------------------------------------------------------ PAGE: queue
+if DS == "none" and page in ("Alert queue", "Investigate a case", "About the data"):
+    st.markdown("## No data loaded yet")
+    st.markdown("<div class='note'>KAVACH starts empty. Upload a bank transaction file (CSV or Excel, any column layout) "
+                "and the monitoring rules will raise alerts for the agents to investigate.</div>", unsafe_allow_html=True)
+    st.write("")
+    e1, e2 = st.columns(2)
+    e1.info("**Upload your data:** open **Data & rules** in the sidebar.")
+    if e2.button("Or load the demo data (simulated bank, 56 accounts)"):
+        ss["dataset"] = "demo"
+        audit.log("Operator", "dataset_switched", "-", {"dataset": "demo"})
+        st.rerun()
+    st.stop()
+
 if page == "Alert queue":
     st.markdown("## Alert queue")
     st.markdown(f"<div class='note'>The bank's rule-based transaction monitoring system (TMS) ran over "
@@ -623,18 +648,25 @@ elif page == "Data & rules":
     # ======================= DATA
     with tab_data:
         meta = json.loads(UP_META.read_text(encoding="utf-8")) if UP_META.exists() else None
-        opts = ["Simulated bank (demo data)"] + (["My uploaded data"] if meta else [])
-        choice = st.radio("Data the agents work on", opts, index=1 if (DS == "uploaded" and meta) else 0, horizontal=True)
-        new_ds = "uploaded" if choice.startswith("My") else "demo"
+        opts = {"none": "No data", "demo": "Demo data (simulated bank)"}
+        if meta:
+            opts["uploaded"] = "My uploaded data"
+        keys = list(opts)
+        choice = st.radio("Data the agents work on", keys, index=keys.index(DS) if DS in keys else 0,
+                          format_func=opts.get, horizontal=True)
+        new_ds = choice
         if new_ds != DS:
             ss["dataset"] = new_ds
             audit.log("Operator", "dataset_switched", "-", {"dataset": new_ds})
             st.rerun()
         k1, k2, k3, k4 = st.columns(4)
-        kpi(k1, "Accounts", f"{customers.cust_id.nunique():,}")
-        kpi(k2, "Transactions", f"{len(txns):,}")
-        kpi(k3, "Period", f"{txns.ts.min():%d %b %y} - {txns.ts.max():%d %b %y}")
-        kpi(k4, "Alerts raised", len(alerts), "with current rules")
+        if DS == "none":
+            st.info("No data loaded. Upload a file below.")
+        else:
+            kpi(k1, "Accounts", f"{customers.cust_id.nunique():,}")
+            kpi(k2, "Transactions", f"{len(txns):,}")
+            kpi(k3, "Period", f"{txns.ts.min():%d %b %y} - {txns.ts.max():%d %b %y}")
+            kpi(k4, "Alerts raised", len(alerts), "with current rules")
         if DS == "uploaded" and meta:
             with st.expander("How your file was interpreted"):
                 for n in meta.get("notes", []):
@@ -739,7 +771,7 @@ elif page == "Data & rules":
             if st.button("Delete uploaded data"):
                 for pth in (UP_TX, UP_CU, UP_META):
                     pth.unlink(missing_ok=True)
-                ss["dataset"] = "demo"
+                ss["dataset"] = "none"
                 audit.log("Operator", "data_deleted", "-", {})
                 st.rerun()
             st.caption("Streamlit Cloud may clear uploaded data when the app restarts; just upload the file again.")
