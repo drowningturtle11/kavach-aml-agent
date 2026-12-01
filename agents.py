@@ -23,6 +23,7 @@ import pandas as pd
 from detection import Alert
 from llm import GeminiClient, LLMError
 from util import inr
+from policy import apply_policy, working_days_after, DEFAULT_POLICY
 
 AS_OF = date(2026, 11, 1)  # the 'today' of the simulated bank: alerts generated on the Oct-31 batch
 
@@ -64,6 +65,8 @@ def build_case_file(alert: Alert, cust: pd.Series, tx: pd.DataFrame, peers: pd.D
             "risk_category": risk, "pep": bool(cust["pep"]),
             "account_open_date": cust["account_open_date"],
             "account_age_years": round((AS_OF - pd.Timestamp(cust["account_open_date"]).date()).days / 365, 1),
+            "account_age_days": None if "account_open_date" in str(cust.get("missing_fields", "") or "") else
+            (pd.Timestamp(tx.ts.max()).date() - pd.Timestamp(cust["account_open_date"]).date()).days,
             "last_kyc_update": cust["last_kyc_update"],
             "kyc_periodic_update_overdue": kyc_age > kyc_due,
             "documents_on_file": cust["documents_on_file"], "kyc_notes": cust["kyc_notes"],
@@ -88,10 +91,26 @@ def build_case_file(alert: Alert, cust: pd.Series, tx: pd.DataFrame, peers: pd.D
         "transactions": [
             {"txn_id": r.txn_id, "ts": r.ts.strftime("%Y-%m-%d %H:%M"), "dir": r.direction, "channel": r.channel,
              "amount": inr(r.amount), "counterparty": r.counterparty or "-", "cp_type": r.counterparty_type,
-             "narration": r.narration, "branch": r.branch}
+             "narration": r.narration, "branch": r.branch, "amount_raw": float(r.amount)}
             for _, r in show.iterrows()],
+        "data_quality": data_quality(cust, tx),
         "all_txn_ids": tx.txn_id.tolist(),
     }
+
+
+def data_quality(cust: pd.Series, tx: pd.DataFrame) -> dict:
+    """% missing per field (0-100). Customer fields are 0 or 100; transaction fields are shares of this account's rows."""
+    miss = set(filter(None, str(cust.get("missing_fields", "") or "").split(",")))
+    dq = {f: (100.0 if f in miss else 0.0) for f in ("declared_income", "occupation", "dob", "risk_category", "pep_flag",
+                                                     "kyc_date", "account_open_date", "documents", "pan")}
+    n = max(len(tx), 1)
+    dq["channel"] = round(100 * (tx.channel == "OTHER").sum() / n, 1)
+    nc = tx[~tx.channel.isin(["CASH", "ATM", "INTERNAL"])]
+    dq["counterparty"] = round(100 * (nc.counterparty.fillna("") == "").sum() / max(len(nc), 1), 1)
+    dq["narration"] = round(100 * (tx.narration.fillna("").astype(str).str.strip() == "").sum() / n, 1)
+    dq["balance"] = 100.0 if bool(tx.get("bal_reconstructed", pd.Series([False])).any()) else 0.0
+    dq["branch"] = round(100 * (tx.branch.fillna("").astype(str).str.strip() == "").sum() / n, 1)
+    return dq
 
 
 # ------------------------------------------------------------------ Privacy Guard
@@ -167,8 +186,14 @@ Return JSON only, with exactly these keys:
  "mitigating_factors": [{"finding": str, "evidence": str}],
  "reporting_obligations": [{"report": "CTR" | "NTR" | "CCR", "basis": str, "clause_ids": [str]}],
  "information_gaps": [str],
- "recommended_next_steps": [str]  (internal actions only)
-}"""
+ "recommended_next_steps": [str]  (internal actions only),
+ "proposed_actions": [{"action": one of "CLOSE_ALERT" | "ENHANCED_MONITORING" | "KYC_REFRESH" | "WATCHLIST_ADD" |
+                       "ESCALATE_STR" | "RESTRICT_ACCOUNT" | "CUSTOMER_CONTACT", "reason": str}]
+}
+The case file's "data_quality" block gives the % of values missing per field. Treat missing data as an information
+gap and lower your confidence accordingly; never fill it with assumptions. Propose RESTRICT_ACCOUNT only for strong
+evidence of fraud proceeds or mule activity (not merely because an STR may be filed). Propose CUSTOMER_CONTACT only if
+it cannot tip off the customer. Your proposals are recommendations: the bank's policy decides who acts on them."""
 
 MEMO_SYS = """You are the Memo Drafting Agent in the AML unit of an Indian small finance bank. You turn the Triage
 Analyst's structured assessment into a concise internal alert disposition memo for the human reviewer
@@ -261,6 +286,13 @@ def normalise_triage(out: dict) -> dict:
     out["reporting_obligations"] = ros
     for key in ("typologies", "information_gaps", "recommended_next_steps"):
         out[key] = [str(x) for x in _as_list(out.get(key))]
+    acts = []
+    for a in _as_list(out.get("proposed_actions")):
+        if isinstance(a, str):
+            a = {"action": a, "reason": ""}
+        if isinstance(a, dict):
+            acts.append({"action": str(a.get("action", "")).upper().strip(), "reason": str(a.get("reason", ""))})
+    out["proposed_actions"] = acts
     out["summary"] = str(out.get("summary", ""))
     return out
 
@@ -328,54 +360,11 @@ def guardrail_checks(triage: dict, memo: str, retrieved_ids: set, case: dict, ma
     return checks
 
 
-# ------------------------------------------------------------------ Policy Engine (autonomy matrix)
-def working_days_after(d: date, n: int) -> date:
-    while n:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            n -= 1
-    return d
-
-
-def policy_route(triage: dict | None, qa: dict | None, checks: list, hard_stop: bool, alert_id: str):
-    reasons = []
-    if triage is None:
-        return {"route": "L2_HUMAN_REVIEW", "label": "Human L2 review (no AI assessment)",
-                "reasons": ["LLM agents not run - legacy path: every alert goes to a human analyst."], "qa_sample": False}
-    d, s, conf = triage["disposition"], triage["risk_score"], triage.get("confidence", 0)
-    g_ok = all(c["passed"] for c in checks)
-    qa_ok = qa is not None and qa.get("verdict") == "PASS"
-    if d == "ESCALATE_STR_REVIEW":
-        deadline = working_days_after(date.today(), 7)
-        return {"route": "PRINCIPAL_OFFICER", "label": "Escalate to Principal Officer (STR decision)",
-                "reasons": ["Agent found reasonable ground for suspicion; only a human may conclude and file an STR.",
-                            f"If the Principal Officer concludes suspicion today, STR is due to FIU-IND by "
-                            f"{deadline:%d %b %Y} (7 working days) [PMLR-8-STR]."], "qa_sample": False,
-                "str_due_if_concluded_today": deadline.isoformat()}
-    if d == "CLOSE_FALSE_POSITIVE":
-        if s < 25 and conf >= 0.8 and not hard_stop and g_ok and qa_ok:
-            sample = int(hashlib.sha256(alert_id.encode()).hexdigest(), 16) % 10 == 0
-            return {"route": "AUTO_CLOSE", "label": "Auto-closed by agent (within autonomy limits)",
-                    "reasons": ["Score < 25, confidence >= 0.80, no hard-stop rule, QA passed, all guardrails passed "
-                                "[AWB-SOP-02]."] + (["Selected in 10% random human QA sample."] if sample else []),
-                    "qa_sample": sample}
-        if s >= 25: reasons.append(f"score {s} not below 25")
-        if conf < 0.8: reasons.append(f"confidence {conf:.2f} below 0.80")
-        if hard_stop: reasons.append("hard-stop rule present (PEP / sanctions / mule / dormant)")
-        if not g_ok: reasons.append("a guardrail check failed")
-        if not qa_ok: reasons.append("QA agent did not pass the memo")
-        return {"route": "L2_HUMAN_REVIEW", "label": "Human L2 to confirm closure",
-                "reasons": ["Agent recommends closure but autonomy limits not met: " + "; ".join(reasons)],
-                "qa_sample": False}
-    return {"route": "L2_HUMAN_REVIEW", "label": "Human L2 review - enhanced monitoring",
-            "reasons": ["Activity unusual but not yet suspicious; human sets 90-day watch and KYC refresh [AWB-SOP-01]."],
-            "qa_sample": False}
-
-
 # ------------------------------------------------------------------ Orchestrator
 class Orchestrator:
-    def __init__(self, reg_index, llm: GeminiClient | None, audit=None):
+    def __init__(self, reg_index, llm: GeminiClient | None, audit=None, policy: dict | None = None):
         self.ix, self.llm, self.audit = reg_index, llm, audit
+        self.policy = policy or DEFAULT_POLICY
 
     def run(self, alert: Alert, cust: pd.Series, tx: pd.DataFrame, peers: pd.Series, on_step=None):
         steps, t_all = [], time.time()
@@ -414,7 +403,7 @@ class Orchestrator:
         hard_stop = any(h.hard_stop for h in alert.hits)
 
         if not self.llm:
-            result["route"] = policy_route(None, None, [], hard_stop, alert.alert_id)
+            result["route"] = apply_policy(None, None, [], case, alert.alert_id, self.policy)
             result["secs"] = round(time.time() - t_all, 1)
             return result
 
@@ -473,7 +462,7 @@ class Orchestrator:
                     triage["reporting_obligations"].append({"report": need[h["rule_id"]][0], "basis": h["detail"] +
                                                             " (added by policy engine)", "clause_ids": [need[h["rule_id"]][1]]})
         route = step("Policy Engine", "governance", lambda: (lambda r: (r, r["label"]))(
-            policy_route(triage, qa, checks, hard_stop, alert.alert_id)))
+            apply_policy(triage, qa, checks, case, alert.alert_id, self.policy)))
 
         result.update(triage=triage, memo_masked=memo, memo=masker.unmask(memo), qa=qa, revisions=revisions,
                       checks=checks, route=route, hard_stop=hard_stop,

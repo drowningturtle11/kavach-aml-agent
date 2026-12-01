@@ -376,14 +376,16 @@ def normalise_transactions(df: pd.DataFrame, m: dict) -> tuple[pd.DataFrame, lis
         mins = run.groupby(out.cust_id).transform("min").clip(upper=0)
         out["balance_after"] = (run - mins).round(2)
         notes.append("No usable balance column: running balance reconstructed (opening balance assumed minimal).")
+        out["bal_reconstructed"] = True
     else:
         out["balance_after"] = out.balance_after.ffill().fillna(0)
+        out["bal_reconstructed"] = False
     out = out.sort_values("ts", kind="stable").reset_index(drop=True)
     out["txn_id"] = [f"U{100001 + i}" for i in range(len(out))]
     if len(out) == 0:
         raise ValueError("No usable rows after cleaning. Check the date and amount mappings.")
     return out[["txn_id", "cust_id", "ts", "direction", "channel", "amount", "counterparty", "counterparty_type",
-                "narration", "branch", "balance_after", "src_ref"]], notes
+                "narration", "branch", "balance_after", "bal_reconstructed", "src_ref"]], notes
 
 
 def build_customers(tx: pd.DataFrame, cdf: pd.DataFrame | None, m: dict | None) -> tuple[pd.DataFrame, list[str]]:
@@ -411,6 +413,20 @@ def build_customers(tx: pd.DataFrame, cdf: pd.DataFrame | None, m: dict | None) 
         d = parse_dates(s.astype(str))
         return d.dt.date.astype(str).where(d.notna(), "")
 
+    def has(name):
+        return (name in base) and base[name].notna() & (base[name].astype(str).str.strip().isin(["", "nan", "None"]) == False)
+
+    miss_parts = []
+    for fld, src in [("declared_income", ["income", "turnover"]), ("occupation", ["occupation"]), ("dob", ["dob"]),
+                     ("risk_category", ["risk"]), ("pep_flag", ["pep"]), ("kyc_date", ["kyc_date"]),
+                     ("account_open_date", ["open_date"]), ("documents", ["notes"]), ("pan", ["pan"])]:
+        present = pd.Series(False, index=base.index)
+        for sname in src:
+            h = has(sname)
+            if not isinstance(h, bool):
+                present |= h
+        miss_parts.append(np.where(present, "", fld))
+    missing_fields = [",".join(filter(None, xs)) for xs in zip(*miss_parts)] if miss_parts else [""] * len(base)
     inc = parse_amount(col("income", np.nan).astype(str))
     tov = parse_amount(col("turnover", np.nan).astype(str))
     risk = col("risk", "Medium").astype(str).str.strip().str.title()
@@ -443,5 +459,6 @@ def build_customers(tx: pd.DataFrame, cdf: pd.DataFrame | None, m: dict | None) 
         "opening_balance": 0.0,
         "scenario": "uploaded",
         "last_txn_before_window": None,
+        "missing_fields": missing_fields,
     })
     return cust, notes

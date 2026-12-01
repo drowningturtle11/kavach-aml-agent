@@ -4,6 +4,7 @@ Run:  streamlit run app.py
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from datetime import datetime
@@ -24,6 +25,7 @@ from ingest import UserLibrary, file_to_docs
 import retrieval
 import mapper
 import custom_rules as crules
+import policy as pol
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
@@ -32,7 +34,8 @@ st.set_page_config(page_title="Kavach - Agentic AML Triage", page_icon=None, lay
 NAVY, SLATE, MUTE = "#1F3A5F", "#4A5568", "#8A94A6"
 RED, AMBER, GREEN, TEAL = "#9B2C2C", "#B7791F", "#2F6B4F", "#2C5F6E"
 ROUTE_STYLE = {"AUTO_CLOSE": ("Auto-closed", GREEN), "L2_HUMAN_REVIEW": ("Human L2 review", AMBER),
-               "PRINCIPAL_OFFICER": ("Principal Officer", RED)}
+               "PRINCIPAL_OFFICER": ("Principal Officer", RED), "AUTO_ACTION": ("Handled by agent", TEAL)}
+AUTO_ROUTES = ("AUTO_CLOSE", "AUTO_ACTION")
 DISP_LABEL = {"CLOSE_FALSE_POSITIVE": "Close - false positive", "ENHANCED_MONITORING": "Enhanced monitoring",
               "ESCALATE_STR_REVIEW": "Escalate - STR review"}
 
@@ -57,6 +60,8 @@ UP_TX, UP_CU = RT / "uploaded_tx.pkl", RT / "uploaded_customers.pkl"
 UP_META = RT / "uploaded_meta.json"
 SETTINGS = RT / "rule_settings.json"
 rule_store = crules.RuleStore(RT / "custom_rules.json")
+policy_store = pol.PolicyStore(RT / "autonomy_policy.json")
+POLICY = policy_store.load()
 ss = st.session_state
 
 
@@ -149,7 +154,7 @@ def run_case(alert, on_step=None):
     llm = get_llm()
     audit.log("Orchestrator", "case_started", alert.alert_id, {"mode": "agentic" if llm else "rules-only",
                                                                  "model": llm.model if llm else None})
-    res = Orchestrator(ix, llm, audit).run(alert, cust, tx, peers_for(cust), on_step=on_step)
+    res = Orchestrator(ix, llm, audit, POLICY).run(alert, cust, tx, peers_for(cust), on_step=on_step)
     res["model"] = llm.model if llm else None
     old = store.load(alert.alert_id)
     if old and old.get("human") and old.get("mode") == res["mode"]:
@@ -162,7 +167,8 @@ def run_case(alert, on_step=None):
 with st.sidebar:
     st.markdown(f"<h2 style='margin-bottom:0'>KAVACH</h2><div class='note'>Agentic AML alert triage<br>"
                 f"{'Awadh Small Finance Bank (simulated)' if DS == 'demo' else 'Your uploaded data'}</div>", unsafe_allow_html=True)
-    page = st.radio("Navigate", ["Alert queue", "Investigate a case", "Data & rules", "Governance & audit",
+    page = st.radio("Navigate", ["Alert queue", "Investigate a case", "Data & rules", "Autonomy policy",
+                                 "Governance & audit",
                                  "Regulatory library",
                                  "Architecture", "ROI model", "About the data"], label_visibility="collapsed")
     st.divider()
@@ -272,13 +278,13 @@ if page == "Alert queue":
     humans = [r for r in agentic if r.get("human")]
     agree = sum(1 for r in humans if r["human"]["decision"].startswith("Agree"))
     A = ss["assump"]
-    n_auto = int((routes == "AUTO_CLOSE").sum())
+    n_auto = int(routes.isin(AUTO_ROUTES).sum())
     saved_min = n_auto * A["manual_min"] + (len(agentic) - n_auto) * (A["manual_min"] - A["assisted_min"])
     c1, c2, c3, c4, c5 = st.columns(5)
     kpi(c1, "Alerts raised", len(alerts), "by rule-based TMS")
     kpi(c2, "AI-investigated", len(agentic), f"of {len(alerts)} alerts")
-    kpi(c3, "Auto-closed", n_auto, "within autonomy limits")
-    kpi(c4, "To humans", int((routes != "AUTO_CLOSE").sum()) if agentic else "-",
+    kpi(c3, "Handled by agent", n_auto, f"under policy v{POLICY['version']}")
+    kpi(c4, "To humans", int((~routes.isin(AUTO_ROUTES)).sum()) if agentic else "-",
         f"{int((routes == 'PRINCIPAL_OFFICER').sum())} to Principal Officer" if agentic else "")
     kpi(c5, "Analyst time saved", f"{saved_min / 60:.1f} h" if agentic else "-",
         f"vs {A['manual_min']} min/alert manual" if agentic else "")
@@ -414,6 +420,42 @@ elif page == "Investigate a case":
             for r in route["reasons"]:
                 d3.markdown(f"<span class='note'>• {r}</span>", unsafe_allow_html=True)
             st.markdown(f"> {um(res, tri.get('summary', ''))}")
+            st.caption(f"Routed under autonomy policy v{route.get('policy_version', '?')}.")
+            if route.get("data_gaps"):
+                st.markdown("**Data gaps on this case**")
+                st.dataframe(pd.DataFrame(route["data_gaps"])[["label", "group", "missing_pct", "tolerance", "level"]]
+                             .rename(columns={"label": "Field", "group": "Type", "missing_pct": "% missing",
+                                              "tolerance": "% allowed", "level": "Policy"}), hide_index=True, width="stretch")
+            if route.get("actions"):
+                st.markdown("**Actions proposed by the agent, and who may carry them out**")
+                appr = res.setdefault("approvals", {})
+                for i, a in enumerate(route["actions"]):
+                    done = appr.get(a["action"])
+                    stt = done["decision"] if done else a["status"]
+                    colr = {"Done by agent": GREEN, "Awaiting human approval": AMBER, "Blocked by policy": MUTE,
+                            "Approved": GREEN, "Rejected": RED}.get(stt, MUTE)
+                    x1, x2, x3, x4 = st.columns([3.2, 1.6, 0.8, 0.8])
+                    x1.markdown(f"<b>{a['label']}</b> {pill(stt, colr)}<br><span class='note'>{um(res, a['reason'])}"
+                                f" · policy: {a['permission']}</span>", unsafe_allow_html=True)
+                    if a["status"] == "Awaiting human approval" and not done:
+                        who = x2.text_input("Approver", value=ss.get("reviewer", ""), key=f"ap_{alert.alert_id}_{i}",
+                                            label_visibility="collapsed", placeholder="Your name")
+                        for btn, lab in ((x3, "Approve"), (x4, "Reject")):
+                            if btn.button(lab, key=f"{lab}_{alert.alert_id}_{i}"):
+                                if not who:
+                                    st.error("Enter your name first.")
+                                else:
+                                    ss["reviewer"] = who
+                                    appr[a["action"]] = {"decision": "Approved" if lab == "Approve" else "Rejected",
+                                                         "by": who, "ts": datetime.now().isoformat(timespec="seconds")}
+                                    store.save(res)
+                                    audit.log(f"Human: {who}", f"action_{lab.lower()}d", alert.alert_id,
+                                              {"action": a["action"], "agent_reason": a["reason"]})
+                                    st.rerun()
+                    elif done:
+                        x2.caption(f"by {done['by']} · {done['ts'][:16].replace('T', ' ')}")
+                st.caption("Actions marked 'Done by agent' are recorded in case management (simulated in this prototype). "
+                           "Nothing that affects the customer is ever done without a human.")
             if tri.get("reporting_obligations"):
                 st.markdown("**Statutory reporting obligations (separate from suspicion)**")
                 for ro in tri["reporting_obligations"]:
@@ -666,9 +708,17 @@ elif page == "Data & rules":
                 ss[f"map_{kind}"][f] = None if sel == "—" else sel
 
         if raw_tx is not None:
+            if ss.get("need_force"):
+                ss["force_load"] = st.checkbox("A human has reviewed the unreadable rows: load anyway", key="force_cb")
             if st.button("Interpret and load this data", type="primary"):
                 try:
                     tx_n, notes = mapper.normalise_transactions(raw_tx, ss["map_tx"])
+                    bad_pct = 100 * (len(raw_tx) - len(tx_n)) / max(len(raw_tx), 1)
+                    limit = POLICY["file"]["max_unreadable_rows_pct"]
+                    if bad_pct > limit and not ss.get("force_load"):
+                        ss["need_force"] = True
+                        raise ValueError(f"{bad_pct:.0f}% of rows could not be read (policy allows {limit}%). "
+                                         f"Check the column mapping, or tick the box below to load anyway (logged).")
                     cu_n, notes2 = mapper.build_customers(tx_n, raw_cu, ss.get("map_cust"))
                     tx_n.drop(columns=["src_ref"]).to_pickle(UP_TX)
                     cu_n.to_pickle(UP_CU)
@@ -677,7 +727,9 @@ elif page == "Data & rules":
                                                    "notes": notes + notes2, "loaded": datetime.now().isoformat(timespec="seconds")},
                                                   ensure_ascii=False, indent=1), encoding="utf-8")
                     ss["dataset"] = "uploaded"
+                    ss.pop("need_force", None); ss.pop("force_load", None)
                     audit.log("Operator", "data_uploaded", "-", {"file": f_tx.name, "rows": len(tx_n),
+                                                                  "unreadable_pct": round(bad_pct, 1),
                                                                   "accounts": int(tx_n.cust_id.nunique())})
                     st.success(f"Loaded {len(tx_n):,} transactions for {tx_n.cust_id.nunique():,} accounts.")
                     st.rerun()
@@ -797,19 +849,135 @@ elif page == "Data & rules":
                    "filter-measure-threshold format: the AI writes the rule, but never runs code on your data.")
 
 
+# ------------------------------------------------------------------ PAGE: autonomy policy
+elif page == "Autonomy policy":
+    st.markdown("## Autonomy policy")
+    st.markdown(f"<div class='note'>You decide what the agents may do on their own and when a human must step in. "
+                f"The agents never see or change this policy; the Policy Engine applies it after they finish. Current "
+                f"version <b>v{POLICY['version']}</b>{', last changed ' + POLICY['updated'][:16].replace('T', ' ') if POLICY.get('updated') else ' (default)'}. "
+                f"Every change is versioned and written to the audit log.</div>", unsafe_allow_html=True)
+    P = copy.deepcopy(POLICY)
+    with st.form("policy_form"):
+        st.markdown("#### 1. Actions: who may carry them out")
+        for k, spec in pol.ACTIONS.items():
+            c1, c2 = st.columns([2.2, 1.3])
+            c1.markdown(f"**{spec['label']}**<br><span class='note'>{spec.get('locked') or spec.get('note', '')}</span>",
+                        unsafe_allow_html=True)
+            P["actions"][k] = c2.selectbox(spec["label"], spec["allowed"], index=spec["allowed"].index(P["actions"][k]),
+                                           disabled=len(spec["allowed"]) == 1, key=f"pa_{k}", label_visibility="collapsed")
+
+        st.markdown("#### 2. Auto-decision limits: the agent acts alone only inside these")
+        A = P["auto"]
+        a1, a2, a3 = st.columns(3)
+        A["max_score"] = a1.slider("Highest risk score the agent may act on alone", 0, 100, int(A["max_score"]))
+        A["min_confidence"] = a2.slider("Lowest agent confidence allowed", 0.50, 1.00, float(A["min_confidence"]), 0.05)
+        A["qa_sample_pct"] = a3.slider("% of agent decisions re-checked by a human", 0, 100, int(A["qa_sample_pct"]))
+        b1, b2 = st.columns(2)
+        A["max_single_txn"] = b1.number_input("Largest single transaction in the case (Rs)", 0, 10**11,
+                                              int(A["max_single_txn"]), 100000)
+        A["max_alert_total"] = b2.number_input("Largest total value in the case (Rs)", 0, 10**12, int(A["max_alert_total"]), 100000)
+        A["require_qa_pass"] = st.checkbox("QA agent must pass the memo", A["require_qa_pass"])
+        A["require_all_guardrails"] = st.checkbox("All 7 code guardrails must pass", A["require_all_guardrails"])
+
+        st.markdown("#### 3. Always send to a human when...")
+        H = P["human_triggers"]
+        rule_opts = list(RULES) + [r["id"] for r in custom]
+        names = {**RULES, **{r["id"]: r["name"] for r in custom}}
+        H["hard_stop_rules"] = st.multiselect("...any of these rules fired (hard stops)", rule_opts,
+                                              default=[r for r in H["hard_stop_rules"] if r in rule_opts],
+                                              format_func=lambda r: f"{r} · {names.get(r, r)}")
+        h1, h2, h3 = st.columns(3)
+        H["pep"] = h1.checkbox("...the customer is a PEP", H["pep"])
+        H["high_risk"] = h2.checkbox("...the customer is High risk", H["high_risk"])
+        H["kyc_overdue"] = h3.checkbox("...periodic KYC update is overdue", H["kyc_overdue"])
+        g1, g2 = st.columns(2)
+        H["new_account_days"] = g1.number_input("...the account is younger than (days, 0 = off)", 0, 3650,
+                                                int(H["new_account_days"]))
+        H["min_customer_age"] = g2.number_input("...the customer is younger than (years, 0 = off)", 0, 100,
+                                                int(H["min_customer_age"]))
+
+        st.markdown("#### 4. Missing data: which fields are critical")
+        st.markdown("<div class='note'>For each field, choose what happens when it is missing. For transaction fields, "
+                    "set how much can be missing (% of the account's transactions) before the rule applies. Customer "
+                    "fields are either present or missing.</div>", unsafe_allow_html=True)
+        levels = [pol.HUMAN_IF_MISSING, pol.NOTE_GAP, pol.NOT_NEEDED]
+        hdr = st.columns([2, 1.6, 1.4])
+        hdr[0].caption("Field"); hdr[1].caption("If missing"); hdr[2].caption("% missing allowed")
+        for f, (grp, label) in pol.DATA_FIELDS.items():
+            r = P["data"][f]
+            d1, d2, d3 = st.columns([2, 1.6, 1.4])
+            d1.markdown(f"{label} <span class='note'>({grp.lower()})</span>", unsafe_allow_html=True)
+            r["level"] = d2.selectbox(label, levels, index=levels.index(r["level"]), key=f"dl_{f}",
+                                      label_visibility="collapsed")
+            if grp == "Transactions":
+                r["tolerance"] = d3.slider(label, 0, 100, int(r["tolerance"]), 5, key=f"dt_{f}",
+                                           label_visibility="collapsed")
+            else:
+                d3.caption("present / missing")
+                r["tolerance"] = 0
+
+        st.markdown("#### 5. Uploaded files")
+        P["file"]["max_unreadable_rows_pct"] = st.slider(
+            "Stop and ask a human before loading if more than this % of rows can't be read", 0, 50,
+            int(P["file"]["max_unreadable_rows_pct"]))
+        saved = st.form_submit_button("Save policy", type="primary")
+    if saved:
+        changes = pol.diff(POLICY, P)
+        if not changes:
+            st.info("No changes.")
+        else:
+            new = policy_store.save(P)
+            audit.log("Policy owner", "policy_changed", "-", {"from_version": POLICY["version"], "to_version": new["version"],
+                                                              "changes": changes})
+            st.success(f"Saved as v{new['version']}: " + "; ".join(changes[:6]) + (" ..." if len(changes) > 6 else ""))
+            st.rerun()
+
+    st.divider()
+    r1, r2 = st.columns(2)
+    if r1.button("Re-apply this policy to existing results", help="Re-routes already investigated alerts under the current "
+                 "policy without calling the AI again."):
+        n = 0
+        for aid, res in store.all().items():
+            if res.get("mode") == "agentic" and res.get("triage"):
+                res["route"] = pol.apply_policy(res["triage"], res.get("qa"), res.get("checks", []), res["case"], aid, POLICY)
+                res["approvals"] = {}
+                store.save(res)
+                n += 1
+        audit.log("Policy owner", "policy_reapplied", "-", {"version": POLICY["version"], "cases": n})
+        st.success(f"{n} case(s) re-routed under policy v{POLICY['version']}.")
+    if r2.button("Reset to default policy"):
+        policy_store.reset()
+        audit.log("Policy owner", "policy_reset", "-", {})
+        st.rerun()
+
+    st.markdown("#### Pending human approvals")
+    rows = []
+    for aid, res in store.all().items():
+        for a in (res.get("route") or {}).get("actions", []):
+            if a["status"] == "Awaiting human approval" and a["action"] not in res.get("approvals", {}):
+                rows.append({"Alert": aid, "Customer": alert_by_id[aid].customer_name if aid in alert_by_id else "",
+                             "Action": a["label"], "Agent's reason": um(res, a["reason"])[:120]})
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption("Approve or reject each one on Investigate a case → Decision tab.")
+    else:
+        st.caption("Nothing waiting.")
+    hist = [e for e in audit.entries() if e["action"] in ("policy_changed", "policy_reset")]
+    if hist:
+        st.markdown("#### Policy change history")
+        st.dataframe(pd.DataFrame([{"When": e["ts"], "Version": e["payload"].get("to_version", "reset"),
+                                    "Changes": "; ".join(e["payload"].get("changes", []))} for e in hist[::-1]]),
+                     hide_index=True, width="stretch")
+
+
 # ------------------------------------------------------------------ PAGE: governance
 elif page == "Governance & audit":
     st.markdown("## Governance & audit")
-    st.markdown("#### Autonomy matrix - what the agents may and may not do")
-    st.dataframe(pd.DataFrame([
-        ["Pull data, compute evidence, retrieve regulations", "Autonomous", "Context, RAG agents", "Read-only access"],
-        ["Score risk, recommend disposition, draft memo", "Autonomous (recommend only)", "Triage, Memo agents", "Every claim must cite txn ids and clause ids"],
-        ["Close alert as false positive", "Autonomous only if score < 25, confidence >= 0.80, no hard-stop rule, QA pass, all guardrails pass", "Policy engine", "10% random human QA sample"],
-        ["Enhanced monitoring / KYC refresh", "Human (L2) approves", "L2 analyst", "Agent proposes"],
-        ["Conclude suspicion and file STR to FIU-IND", "Human only", "Principal Officer", "7 working-day clock starts at conclusion"],
-        ["Restrict / freeze account", "Never by agent", "-", "RBI: no restriction merely on basis of STR"],
-        ["Contact customer about alert", "Never by agent", "-", "Tipping-off prohibited"],
-    ], columns=["Action", "Autonomy level", "Who", "Control"]), hide_index=True, width="stretch")
+    st.markdown(f"#### Autonomy matrix (live, policy v{POLICY['version']})")
+    st.dataframe(pd.DataFrame([{"Action": spec["label"], "Who may do it": POLICY["actions"][k],
+                                "Locked": spec.get("locked", "")} for k, spec in pol.ACTIONS.items()]),
+                 hide_index=True, width="stretch")
+    st.caption("Edit this on the Autonomy policy page.")
 
     results = store.all()
     agentic = [r for r in results.values() if r.get("mode") == "agentic"]
@@ -954,7 +1122,7 @@ elif page == "ROI model":
     A = ss["assump"]
     results = store.all()
     agentic = [r for r in results.values() if r.get("mode") == "agentic"]
-    obs_auto = (sum(1 for r in agentic if r["route"]["route"] == "AUTO_CLOSE") / len(agentic)) if agentic else 0.3
+    obs_auto = (sum(1 for r in agentic if r["route"]["route"] in AUTO_ROUTES) / len(agentic)) if agentic else 0.3
     c1, c2, c3 = st.columns(3)
     A["alerts_per_month"] = c1.number_input("Alerts per month", 100, 200000, A["alerts_per_month"], 100)
     A["manual_min"] = c1.number_input("Manual minutes per alert (today)", 5, 240, A["manual_min"])
