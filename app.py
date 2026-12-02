@@ -233,9 +233,48 @@ def current_index():
 
 
 ix = current_index()
+KEEP_KEYS = {"api_key", "model", "throttle", "use_emb", "reviewer", "_llm", "_llm_key"}
+
+
+def start_fresh(reset_policy: bool):
+    """Wipes data, alerts, AI results, custom rules and uploaded documents. The audit log is kept (tamper-evident)."""
+    import shutil
+    for pth in (UP_TX, UP_CU, UP_META, SETTINGS, rule_store.path, user_lib.path):
+        pth.unlink(missing_ok=True)
+    for d in RT.glob("cases_*"):
+        shutil.rmtree(d, ignore_errors=True)
+    if reset_policy:
+        policy_store.reset()
+    gen = ss.get("upl_gen", 0) + 1
+    for k in list(ss.keys()):
+        if k not in KEEP_KEYS:
+            del ss[k]
+    ss["upl_gen"] = gen          # new widget keys -> upload boxes come back empty
+    ss["dataset"] = "none"
+    st.cache_data.clear()
+    audit.log("Operator", "start_fresh", "-", {"policy_reset": reset_policy})
+
+
 with st.sidebar:
     st.caption("RAG search: **Hybrid** (keyword + embeddings)" if ix.mode == "hybrid"
                else "RAG search: **Keyword only** (BM25)")
+    st.divider()
+    if not ss.get("confirm_reset"):
+        if st.button("Start fresh", width="stretch",
+                     help="Clears data, alerts, AI results, your rules and uploaded documents."):
+            ss["confirm_reset"] = True
+            st.rerun()
+    else:
+        st.warning("This clears your uploaded data, all alerts and AI results, your custom rules and uploaded "
+                   "documents. The audit log is kept.")
+        rp = st.checkbox("Also reset the autonomy policy to default")
+        y, n = st.columns(2)
+        if y.button("Yes, clear", type="primary", width="stretch"):
+            start_fresh(rp)
+            st.rerun()
+        if n.button("Cancel", width="stretch"):
+            ss["confirm_reset"] = False
+            st.rerun()
 
 
 # ------------------------------------------------------------------ helpers for display
@@ -332,7 +371,8 @@ if page == "Alert queue":
             st.error("Some alerts failed (usually free-tier rate limits - raise the delay in Advanced and re-run):\n\n" +
                      "\n".join(errors[:5]))
         st.rerun()
-    if b2.button("Clear all results", width="stretch"):
+    if b2.button("Clear AI results only", width="stretch",
+                 help="Removes the agents' answers but keeps the data and alerts. To wipe everything, use Start fresh in the sidebar."):
         store.clear()
         audit.log("Operator", "results_cleared", "-", {})
         st.rerun()
@@ -681,8 +721,10 @@ elif page == "Data & rules":
                     "data types, never customer values); you confirm before loading. The customer/KYC file is optional.</div>",
                     unsafe_allow_html=True)
         u1, u2 = st.columns(2)
-        f_tx = u1.file_uploader("Transactions file (required)", type=["csv", "xlsx", "txt"], key="up_tx")
-        f_cu = u2.file_uploader("Customer / KYC file (optional)", type=["csv", "xlsx", "txt"], key="up_cu")
+        f_tx = u1.file_uploader("Transactions file (required)", type=["csv", "xlsx", "txt"],
+                                key=f"up_tx_{ss.get('upl_gen', 0)}")
+        f_cu = u2.file_uploader("Customer / KYC file (optional)", type=["csv", "xlsx", "txt"],
+                                key=f"up_cu_{ss.get('upl_gen', 0)}")
 
         def _prep(f, kind):
             key = f"raw_{kind}"
@@ -771,6 +813,9 @@ elif page == "Data & rules":
             if st.button("Delete uploaded data"):
                 for pth in (UP_TX, UP_CU, UP_META):
                     pth.unlink(missing_ok=True)
+                for k in [k for k in ss.keys() if k.startswith(("raw_", "map_", "sig_", "ainote_", "sel_"))]:
+                    del ss[k]
+                ss["upl_gen"] = ss.get("upl_gen", 0) + 1
                 ss["dataset"] = "none"
                 audit.log("Operator", "data_deleted", "-", {})
                 st.rerun()
