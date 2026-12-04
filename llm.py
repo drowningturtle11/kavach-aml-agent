@@ -20,13 +20,16 @@ class LLMError(Exception):
 
 class GeminiClient:
     def __init__(self, api_key: str, model: str = MODELS[0], temperature: float = 0.2, timeout: int = 90,
-                 min_interval: float = 4.0):
+                 min_interval: float = 1.0, think_budget: int = 512):
         self.api_key = api_key.strip()
         self.model = model
         self.temperature = temperature
         self.timeout = timeout
         self.min_interval = min_interval  # crude throttle for free-tier RPM limits
         self._last = 0.0
+        # Cap the model's hidden "thinking" so each call answers in seconds, not tens of seconds.
+        self.think_budget = think_budget
+        self._think_ok = True  # switched off automatically if a model rejects the setting
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "retries": 0}
 
     def _post(self, model, body):
@@ -45,6 +48,8 @@ class GeminiClient:
         }
         if json_mode:
             body["generationConfig"]["responseMimeType"] = "application/json"
+        if self._think_ok and self.think_budget is not None:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.think_budget}
         models = [self.model] + [m for m in MODELS if m != self.model]
         last_err = None
         for model in models:
@@ -83,6 +88,10 @@ class GeminiClient:
                     if r.status_code == 429 and "PerDay" in r.text:
                         break  # daily quota for this model gone; try next model
                     time.sleep(delay)
+                    continue
+                if r.status_code == 400 and "thinking" in r.text.lower() and "thinkingConfig" in body["generationConfig"]:
+                    body["generationConfig"].pop("thinkingConfig", None)  # model doesn't accept it: retry without
+                    self._think_ok = False
                     continue
                 if r.status_code in (400, 401, 403):
                     msg = r.text[:300]
@@ -146,8 +155,32 @@ class GeminiClient:
         raise LLMError(f"Embedding failed on all models. Last error: {last}")
 
     def ping(self) -> str:
-        text, meta = self.generate("Reply with JSON only.", 'Return {"ok": true}', json_mode=True)
-        return meta["model"]
+        """Fast connection check: one short request per model, no waiting loops."""
+        last = None
+        for model in [self.model] + [m for m in MODELS if m != self.model]:
+            for think in (True, False):
+                cfg = {"maxOutputTokens": 20}
+                if think:
+                    cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                body = {"contents": [{"role": "user", "parts": [{"text": "Reply with the word ok."}]}],
+                        "generationConfig": cfg}
+                try:
+                    r = requests.post(API.format(model=model), json=body, timeout=20,
+                                      headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"})
+                except requests.RequestException as e:
+                    raise LLMError(f"Network problem reaching Gemini: {e}")
+                if r.status_code == 200:
+                    self.model = model
+                    return model
+                if r.status_code == 400 and think and "thinking" in r.text.lower():
+                    continue  # this model needs thinking on; try once more without the setting
+                if r.status_code in (401, 403) or (r.status_code == 400 and "API key" in r.text):
+                    raise LLMError(f"API key rejected ({r.status_code}). Check the key.")
+                if r.status_code == 429:
+                    raise LLMError("Key works, but Google is rate-limiting this key right now. Wait about a minute and try again.")
+                last = f"{model}: {r.status_code}"
+                break  # 404 / 503 etc.: try the next model
+        raise LLMError(f"Could not reach a working model. Last reply: {last}")
 
 
 def parse_json(text: str) -> dict:

@@ -155,7 +155,7 @@ def get_llm():
     if not key:
         return None
     if ss.get("_llm_key") != (key, ss.get("model")):
-        ss["_llm"] = GeminiClient(key, ss.get("model", MODELS[0]), min_interval=float(ss.get("throttle", 4)))
+        ss["_llm"] = GeminiClient(key, ss.get("model", MODELS[0]), min_interval=float(ss.get("throttle", 1.0)))
         ss["_llm_key"] = (key, ss.get("model"))
     return ss["_llm"]
 
@@ -195,11 +195,11 @@ with st.sidebar:
     ss["model"] = st.selectbox("Model", MODELS, index=MODELS.index(ss.get("model", MODELS[0])),
                                help="If a model is unavailable or out of quota, the app falls back down the list automatically.")
     with st.expander("Advanced"):
-        ss["throttle"] = st.slider("Seconds between AI calls", 0.0, 10.0, float(ss.get("throttle", 4.0)), 0.5,
-                                   help="Free tier allows only a few requests per minute. Raise this if you see 429 errors.")
+        ss["throttle"] = st.slider("Seconds between AI calls", 0.0, 10.0, float(ss.get("throttle", 1.0)), 0.5,
+                                   help="Pause between AI calls. 1 second is usually fine; the app waits automatically if Google rate-limits. Raise it only if many alerts fail.")
     if st.button("Test connection", width="stretch", disabled=not ss["api_key"]):
         try:
-            with st.spinner("Calling Gemini..."):
+            with st.spinner("Checking the key (a few seconds)..."):
                 m = GeminiClient(ss["api_key"], ss["model"], min_interval=0).ping()
             st.success(f"Connected: {m}")
             ss["model"] = m
