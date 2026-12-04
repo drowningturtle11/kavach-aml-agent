@@ -199,7 +199,7 @@ with st.sidebar:
                                    help="Pause between AI calls. 1 second is usually fine; the app waits automatically if Google rate-limits. Raise it only if many alerts fail.")
     if st.button("Test connection", width="stretch", disabled=not ss["api_key"]):
         try:
-            with st.spinner("Checking the key (a few seconds)..."):
+            with st.spinner("Checking the key... if Google is busy this can take up to a minute."):
                 m = GeminiClient(ss["api_key"], ss["model"], min_interval=0).ping()
             st.success(f"Connected: {m}")
             ss["model"] = m

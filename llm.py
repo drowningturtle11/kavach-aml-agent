@@ -155,33 +155,49 @@ class GeminiClient:
         raise LLMError(f"Embedding failed on all models. Last error: {last}")
 
     def ping(self) -> str:
-        """Fast connection check: one short request per model, no waiting loops."""
-        last = None
-        for model in [self.model] + [m for m in MODELS if m != self.model]:
-            for think in (True, False):
-                cfg = {"maxOutputTokens": 20}
-                if think:
-                    cfg["thinkingConfig"] = {"thinkingBudget": 0}
-                body = {"contents": [{"role": "user", "parts": [{"text": "Reply with the word ok."}]}],
-                        "generationConfig": cfg}
-                try:
-                    r = requests.post(API.format(model=model), json=body, timeout=20,
-                                      headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"})
-                except requests.RequestException as e:
-                    raise LLMError(f"Network problem reaching Gemini: {e}")
-                if r.status_code == 200:
-                    self.model = model
-                    return model
-                if r.status_code == 400 and think and "thinking" in r.text.lower():
-                    continue  # this model needs thinking on; try once more without the setting
-                if r.status_code in (401, 403) or (r.status_code == 400 and "API key" in r.text):
-                    raise LLMError(f"API key rejected ({r.status_code}). Check the key.")
-                if r.status_code == 429:
-                    raise LLMError("Key works, but Google is rate-limiting this key right now. Wait about a minute and try again.")
-                last = f"{model}: {r.status_code}"
-                break  # 404 / 503 etc.: try the next model
+        """Connection check. Tries every model; if Google is only rate-limiting, keeps
+        waiting and retrying for up to about a minute before giving up."""
+        deadline = time.time() + 75
+        while True:
+            last, limited, daily, wait = None, [], False, 10
+            for model in [self.model] + [m for m in MODELS if m != self.model]:
+                for think in (True, False):
+                    cfg = {"maxOutputTokens": 20}
+                    if think:
+                        cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                    body = {"contents": [{"role": "user", "parts": [{"text": "Reply with the word ok."}]}],
+                            "generationConfig": cfg}
+                    try:
+                        r = requests.post(API.format(model=model), json=body, timeout=30,
+                                          headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"})
+                    except requests.RequestException as e:
+                        last = f"network error: {e}"
+                        break
+                    if r.status_code == 200:
+                        self.model = model
+                        return model
+                    if r.status_code == 400 and think and "thinking" in r.text.lower():
+                        continue  # this model needs thinking on; retry once without the setting
+                    if r.status_code in (401, 403) or (r.status_code == 400 and "API key" in r.text):
+                        raise LLMError(f"API key rejected ({r.status_code}). Check the key.")
+                    if r.status_code == 429:
+                        limited.append(model)
+                        daily = daily or "PerDay" in r.text
+                        m = re.search(r'"retryDelay":\s*"(\d+)', r.text)
+                        if m:
+                            wait = min(wait, int(m.group(1)) + 1)
+                    last = f"{model}: {r.status_code}"
+                    break  # try the next model
+            busy = limited and not daily
+            if not busy or time.time() + wait > deadline:
+                break
+            time.sleep(wait)  # only rate-limited: wait and try again, like the alert runs do
+        if limited and daily:
+            raise LLMError("Key works, but today's free quota is used up on every model. "
+                           "Use a key from a new Google project, or try again tomorrow.")
+        if limited:
+            raise LLMError("Key works, but Google kept rate-limiting it for over a minute. Wait 2-3 minutes and try again.")
         raise LLMError(f"Could not reach a working model. Last reply: {last}")
-
 
 def parse_json(text: str) -> dict:
     t = text.strip()
